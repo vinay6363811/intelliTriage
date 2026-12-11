@@ -1,0 +1,46 @@
+{
+  "name": "IntelliTriage — Incident Command",
+  "short_name": "IntelliTriage",
+  "description": "Real-time DevOps incident triage, Prometheus alert deduplication, and correlation console.",
+  "start_url": "/incidents",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "categories": ["developer", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Active Incidents",
+      "short_name": "Incidents",
+      "description": "Open the live incident triage queue",
+      "url": "/incidents?status=triggered"
+    },
+    {
+      "name": "Alert Feed",
+      "short_name": "Alerts",
+      "description": "Inspect incoming Prometheus alerts",
+      "url": "/alerts"
+    }
+  ]
+}
