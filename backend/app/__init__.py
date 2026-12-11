@@ -1,0 +1,1 @@
+"""IntelliTriage FastAPI application package."""
