@@ -1,0 +1,37 @@
+groups:
+  - name: intellitriage-platform-alerts
+    rules:
+      - alert: HighHTTP5xxErrorRate
+        expr: |
+          sum by (service, env, cluster) (
+            rate(http_requests_total{status=~"5.."}[5m])
+          ) / clamp_min(sum by (service, env, cluster) (rate(http_requests_total[5m])), 1) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx error rate above 5% on {{ $labels.service }}"
+          description: "Service {{ $labels.service }} in {{ $labels.cluster }} is serving elevated 5xx responses."
+          runbook_url: "https://runbooks.internal/http-5xx-spike"
+
+      - alert: IntelliTriageDown
+        expr: up{job="intellitriage-backend"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          service: "intellitriage-api"
+        annotations:
+          summary: "IntelliTriage API target is unreachable"
+          description: "Prometheus failed to scrape /metrics on {{ $labels.instance }}."
+          runbook_url: "https://runbooks.internal/intellitriage-down"
+
+      - alert: WebhookIngestionLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le, service) (rate(intellitriage_webhook_duration_seconds_bucket[5m]))) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+          service: "intellitriage-api"
+        annotations:
+          summary: "Alertmanager webhook p95 latency > 500ms"
+          description: "Check PostgreSQL lock contention or pool saturation."

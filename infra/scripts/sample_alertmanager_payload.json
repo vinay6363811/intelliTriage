@@ -1,0 +1,35 @@
+{
+  "version": "4",
+  "groupKey": "{}:{alertname=\"Checkout5xxSpike\", env=\"prod\", service=\"checkout-api\"}",
+  "status": "firing",
+  "receiver": "intellitriage-webhook",
+  "groupLabels": {
+    "alertname": "Checkout5xxSpike",
+    "service": "checkout-api"
+  },
+  "commonLabels": {
+    "env": "prod",
+    "cluster": "us-east-1",
+    "service": "checkout-api"
+  },
+  "commonAnnotations": {
+    "runbook_url": "https://runbooks.internal/checkout-5xx"
+  },
+  "externalURL": "https://alertmanager.internal",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "Checkout5xxSpike",
+        "severity": "critical",
+        "instance": "pod-checkout-7f9a"
+      },
+      "annotations": {
+        "summary": "Checkout API HTTP 5xx rate exceeded 5%",
+        "description": "Error budget burn rate is > 14x over the last 5 minutes."
+      },
+      "startsAt": "2026-12-10T14:00:00Z",
+      "generatorURL": "https://prometheus.internal/graph?g0.expr=rate(http_requests_total[5m])"
+    }
+  ]
+}

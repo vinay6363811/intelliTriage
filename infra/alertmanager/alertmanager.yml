@@ -1,0 +1,20 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "intellitriage-webhook"
+  group_by: ["alertname", "cluster", "service", "env"]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 4h
+
+receivers:
+  - name: "intellitriage-webhook"
+    webhook_configs:
+      - url: "http://backend:8000/api/v1/alerts/webhook"
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: "replace-with-seeded-ingest-api-key"
+        max_alerts: 200
