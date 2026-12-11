@@ -1,0 +1,66 @@
+name: IntelliTriage CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: uv sync --frozen || uv sync
+      - name: Ruff lint
+        run: uv run ruff check app tests
+      - name: Mypy static typecheck
+        run: uv run mypy app
+      - name: Validate Alembic SQL upgrade and downgrade
+        run: |
+          uv run alembic upgrade head --sql > /dev/null
+          uv run alembic downgrade head:base --sql > /dev/null
+      - name: Run unit and API tests (no DB required)
+        run: uv run pytest -m "not postgres" -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci || npm install
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Vitest unit and component tests
+        run: npm run test
+      - name: Vite Workbox PWA build
+        run: npm run build
+      - name: Secret leak check on built JS
+        run: |
+          ! grep -rnE "VAPID_PRIVATE_KEY|JWT_SECRET_KEY|ENCRYPTION_KEY|BOOTSTRAP_ADMIN_PASSWORD" dist/assets/ dist/sw.js
+
+  docker-compose-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare example env for config check
+        run: cp .env.example .env
+      - name: Validate Compose syntax
+        run: |
+          docker compose -f infra/docker-compose.yml config -q
+          docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml config -q
