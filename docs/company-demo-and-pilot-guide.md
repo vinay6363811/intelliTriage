@@ -43,7 +43,21 @@ Open `http://localhost:5173`.
 | `sre.demo@intellitriage.local` | `responder` | `DemoSre123!Strong` *(seeded only by `seed-demo`)* | Triage incidents (Acknowledge, Investigate, Resolve, add notes), run Alert Simulator, create silences & rules, manage own Web Push preferences; blocked from Admin user/API-key/audit mutations (`403`) |
 | `viewer.demo@intellitriage.local` | `viewer` | `DemoViewer123!Strong` *(seeded only by `seed-demo`)* | Read-only dashboards, incidents, analytics, service health, alerts; UI hides provisioning/triage controls and backend enforces `403` on writes |
 
-*Never run `seed-demo` in production (`RUN_DEMO_SEED=false` in `infra/docker-compose.prod.yml`).*
+*Never run `seed-demo` in production (`RUN_DEMO_SEED=false` in `infra/docker-compose.prod.yml`). `seed_demo_data` explicitly refuses to execute outside `development`, `local`, or `test` environments.*
+
+### Optional Secondary Tenant Escalation Dataset (`--multi-tenant`)
+
+When evaluating multi-tenant isolation, team rosters, and timed escalation workflows locally, append `--multi-tenant`:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.cli seed-demo --multi-tenant
+```
+
+This idempotently adds a second isolated demo organization (`acme-fintech-demo` — **Acme FinTech Demo**) without touching or overwriting existing records:
+- **Demo Users:** `admin.acme@demo.intellitriage.invalid` (`org_admin`) and `oncall.acme@demo.intellitriage.invalid` (`engineer`), created with fresh random strong per-creation passwords (no static insecure defaults).
+- **On-Call Team & Policy:** `finops-oncall` team + 2-step **Acme FinOps 2-Step Escalation** policy (Step 1 immediate to `finops-oncall`, Step 2 `+15m` escalation to `admin.acme`).
+- **Services & Escalation Incident:** `ledger-api` (bound to `finops-oncall` and the escalation policy) -> `settlement-db` dependency, plus an active `P1` incident at `escalation_step = 1` with `next_escalation_at` scheduled so the Escalation Status panel on **Incident Details** can be inspected immediately.
 
 ---
 
@@ -73,10 +87,13 @@ Open `http://localhost:5173`.
    - Generate or paste an ingestion API key (or create one in **API Integrations**).
    - Run **Duplicate Alerts (10×)** -> show `10` webhook alerts collapsed into **1 unique alert** (`occurrence_count = 10`), preserving all `AlertEvent` audit records.
    - Run **Payment Service Outage** or **100 Alerts Stress Test** -> observe **both open browser/PWA windows update live counters and incident lists automatically without manual reload**.
-4. **Incident Triage & Root-Cause Analysis (`/incidents` -> Click Incident #1002 / #1001):**
-   - Click **Acknowledge** -> **Investigate**, add an engineering investigation note, inspect **Related Correlated Alerts**, and review **Root-Cause Hypotheses**.
+4. **Incident Triage, Escalation Status & Root-Cause Analysis (`/incidents` -> Click Incident #1002 / #1001):**
+   - Inspect the **Escalation Status** panel (`escalation_step`, `next_escalation_at`, bound escalation policy name, and dispatched notifications) along with **Root-Cause Hypotheses**.
+   - Click **Acknowledge** -> confirm `Escalation Status` changes immediately to **Acknowledged (stopped)** and clears `next_escalation_at`, then move to **Investigate**, add an engineering investigation note, and inspect **Related Correlated Alerts**.
    - Switch to the second device/window to verify the status & timeline synced immediately.
    - Click **Resolve** cleanly.
+4B. **Service Ownership, Teams & Escalation Policies (`/services`):**
+   - Show **Registered Services** linked to owner teams and escalation policies, expand **On-Call Teams** to view/manage team rosters (`lead` / `member`), inspect or link **Service Dependencies**, and inspect or create ordered steps under **Escalation Policies**.
 5. **Prometheus Alertmanager & Slack Integration (`/integrations`):**
    - Show Prometheus Connection Status (`connected`), payload mapping table, and run **Send Live Test Alert** to hit `/api/v1/alerts/webhook`.
    - Under **Slack**, run **Send Simulated Block Kit Alert** (works even without live Slack credentials) displaying incident ID, severity badge, affected services, alert count, and deep link.

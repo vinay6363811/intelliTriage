@@ -199,7 +199,7 @@ async def test_webhook_valid_payload_returns_201_with_mocked_ingestion(
         ],
     )
 
-    async def _fake_ingest(_db, _batch, *, idempotency_key=None):
+    async def _fake_ingest(_db, _batch, *, organization_id=None, idempotency_key=None):
         assert idempotency_key == "req-123"
         return mock_summary, [], 201
 
@@ -288,7 +288,7 @@ async def test_webhook_multiple_prometheus_alerts_and_zero_sentinel_ends_at(
     async def _fake_db():
         yield AsyncMock()
 
-    async def _fake_ingest(_db, batch, *, idempotency_key=None):
+    async def _fake_ingest(_db, batch, *, organization_id=None, idempotency_key=None):
         captured_batches.append(batch)
         summary = IngestSummaryResponse(
             success=True,

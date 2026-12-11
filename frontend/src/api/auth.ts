@@ -3,11 +3,96 @@ import type {
   ApiKeyCreated,
   ApiKeyItem,
   AuditLogItem,
+  CompanyRegisterPayload,
+  CompanyRegisterResponse,
+  GenericAcceptedResponse,
+  InvitationAcceptResponse,
+  InvitationPreviewResponse,
+  OrganizationSummary,
   PaginatedResponse,
   TokenResponse,
   User,
   UserRole,
+  VerifyEmailResponse,
 } from "../types/api";
+
+export function previewInvitationRequest(token: string): Promise<InvitationPreviewResponse> {
+  return apiFetch<InvitationPreviewResponse>("/auth/invitations/preview", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify({ token }),
+  });
+}
+
+export function acceptInvitationRequest(payload: {
+  token: string;
+  full_name?: string;
+  password?: string;
+}): Promise<InvitationAcceptResponse> {
+  return apiFetch<InvitationAcceptResponse>("/auth/invitations/accept", {
+    method: "POST",
+    retryOn401: false,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMyOrganizations(): Promise<OrganizationSummary[]> {
+  return apiFetch<OrganizationSummary[]>("/auth/organizations");
+}
+
+export function switchOrganizationRequest(organization_id: string): Promise<TokenResponse> {
+  return apiFetch<TokenResponse>("/auth/switch-organization", {
+    method: "POST",
+    body: JSON.stringify({ organization_id }),
+  });
+}
+
+export function registerCompanyRequest(
+  payload: CompanyRegisterPayload,
+): Promise<CompanyRegisterResponse> {
+  return apiFetch<CompanyRegisterResponse>("/auth/register-company", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function verifyEmailRequest(token: string): Promise<VerifyEmailResponse> {
+  return apiFetch<VerifyEmailResponse>("/auth/verify-email", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify({ token }),
+  });
+}
+
+export function resendVerificationRequest(
+  official_email: string,
+): Promise<GenericAcceptedResponse> {
+  return apiFetch<GenericAcceptedResponse>("/auth/verify-email/resend", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify({ official_email }),
+  });
+}
+
+export function requestPasswordReset(email: string): Promise<GenericAcceptedResponse> {
+  return apiFetch<GenericAcceptedResponse>("/auth/password-reset/request", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function confirmPasswordReset(payload: {
+  token: string;
+  new_password: string;
+}): Promise<void> {
+  return apiFetch<void>("/auth/password-reset/confirm", {
+    method: "POST",
+    skipAuth: true,
+    body: JSON.stringify(payload),
+  });
+}
 
 export function loginRequest(email: string, password: string): Promise<TokenResponse> {
   return apiFetch<TokenResponse>("/auth/login", {

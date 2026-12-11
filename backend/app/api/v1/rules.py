@@ -6,11 +6,10 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_client_ip, get_current_user, require_roles
+from app.api.deps import TenantContext, get_client_ip, get_tenant_context, require_tenant_roles
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.incident import Incident
-from app.models.user import User
 from app.schemas.rules import (
     CorrelationDryRunRequest,
     CorrelationDryRunResponse,
@@ -32,10 +31,10 @@ router = APIRouter(prefix="/correlation-rules", tags=["correlation-rules"])
 
 @router.get("", response_model=list[CorrelationRuleOut])
 async def get_rules(
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[CorrelationRuleOut]:
-    rules = await list_correlation_rules(db)
+    rules = await list_correlation_rules(db, organization_id=tenant.organization_id)
     return [CorrelationRuleOut.model_validate(r) for r in rules]
 
 
@@ -43,10 +42,16 @@ async def get_rules(
 async def create_rule_route(
     payload: CorrelationRuleCreate,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> CorrelationRuleOut:
-    rule = await create_correlation_rule(db, payload, actor.id, get_client_ip(request))
+    rule = await create_correlation_rule(
+        db,
+        payload,
+        tenant.user.id,
+        get_client_ip(request),
+        organization_id=tenant.organization_id,
+    )
     return CorrelationRuleOut.model_validate(rule)
 
 
@@ -55,10 +60,17 @@ async def update_rule_route(
     rule_id: uuid.UUID,
     payload: CorrelationRuleUpdate,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> CorrelationRuleOut:
-    rule = await update_correlation_rule(db, rule_id, payload, actor.id, get_client_ip(request))
+    rule = await update_correlation_rule(
+        db,
+        rule_id,
+        payload,
+        tenant.user.id,
+        get_client_ip(request),
+        organization_id=tenant.organization_id,
+    )
     return CorrelationRuleOut.model_validate(rule)
 
 
@@ -66,20 +78,26 @@ async def update_rule_route(
 async def delete_rule_route(
     rule_id: uuid.UUID,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    await delete_correlation_rule(db, rule_id, actor.id, get_client_ip(request))
+    await delete_correlation_rule(
+        db,
+        rule_id,
+        tenant.user.id,
+        get_client_ip(request),
+        organization_id=tenant.organization_id,
+    )
 
 
 @router.post("/dry-run", response_model=CorrelationDryRunResponse)
 async def dry_run_correlation(
     payload: CorrelationDryRunRequest,
-    _actor: User = Depends(require_roles("admin", "responder")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
     db: AsyncSession = Depends(get_db),
 ) -> CorrelationDryRunResponse:
     settings = get_settings()
-    rules = await list_correlation_rules(db)
+    rules = await list_correlation_rules(db, organization_id=tenant.organization_id)
     decision = evaluate_correlation(
         payload.labels,
         rules,
@@ -92,6 +110,7 @@ async def dry_run_correlation(
     )
     inc_res = await db.execute(
         select(Incident.id)
+        .where(Incident.organization_id == tenant.organization_id)
         .where(Incident.correlation_key == decision.correlation_key)
         .where(Incident.status.in_(["triggered", "acknowledged", "investigating"]))
         .limit(1)

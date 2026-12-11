@@ -36,6 +36,7 @@ function playAlertTone(severity: string): void {
 
 export function useRealtimeEvents(): void {
   const accessToken = useAuthStore((s) => s.accessToken);
+  const organizationId = useAuthStore((s) => s.organization?.id ?? null);
   const manualReconnectNonce = useUIStore((s) => s.manualReconnectNonce);
   const setWsStatus = useUIStore((s) => s.setWsStatus);
   const setLastWsEventAt = useUIStore((s) => s.setLastWsEventAt);
@@ -89,12 +90,23 @@ export function useRealtimeEvents(): void {
     };
 
     const buildWsUrl = (ticket: string): string => {
+      const encodedTicket = encodeURIComponent(ticket);
       const explicit = import.meta.env.VITE_WS_BASE_URL as string | undefined;
       if (explicit && explicit.trim().length > 0) {
-        return `${explicit.replace(/\/$/, "")}/api/v1/ws/incidents?ticket=${encodeURIComponent(ticket)}`;
+        return `${explicit.trim().replace(/\/+$/, "")}/api/v1/ws/incidents?ticket=${encodedTicket}`;
+      }
+      const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+      if (apiBase && /^https?:\/\//i.test(apiBase)) {
+        try {
+          const parsedApi = new URL(apiBase);
+          const wsProto = parsedApi.protocol === "https:" ? "wss:" : "ws:";
+          return `${wsProto}//${parsedApi.host}/api/v1/ws/incidents?ticket=${encodedTicket}`;
+        } catch {
+          // Fall back to current browser origin
+        }
       }
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      return `${proto}//${window.location.host}/api/v1/ws/incidents?ticket=${encodeURIComponent(ticket)}`;
+      return `${proto}//${window.location.host}/api/v1/ws/incidents?ticket=${encodedTicket}`;
     };
 
     const invalidateOperationalCaches = (
@@ -223,6 +235,15 @@ export function useRealtimeEvents(): void {
               return;
             }
 
+            // Defense-in-depth: drop any frame belonging to a different organization
+            if (
+              organizationId &&
+              typeof envelope.payload.organization_id === "string" &&
+              envelope.payload.organization_id !== organizationId
+            ) {
+              return;
+            }
+
             // Duplicate UI event prevention via bounded event_id Set
             if (envelope.event_id) {
               const seen = seenEventIdsRef.current;
@@ -309,6 +330,8 @@ export function useRealtimeEvents(): void {
     window.addEventListener("online", handleWakeOrOnline);
     document.addEventListener("visibilitychange", handleWakeOrOnline);
 
+    seenEventIdsRef.current.clear();
+    lastSyncRef.current = new Date().toISOString();
     void connect();
 
     return () => {
@@ -321,6 +344,7 @@ export function useRealtimeEvents(): void {
     };
   }, [
     accessToken,
+    organizationId,
     manualReconnectNonce,
     queryClient,
     pushToast,

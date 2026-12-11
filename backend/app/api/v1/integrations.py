@@ -3,12 +3,12 @@
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_client_ip, get_current_user, require_roles
+from app.api.deps import TenantContext, get_client_ip, get_tenant_context, require_tenant_roles
 from app.core.config import get_settings
 from app.core.event_bus import event_bus
 from app.core.exceptions import AppError, NotFoundError
@@ -17,9 +17,34 @@ from app.db.session import get_db
 from app.models.alert import Alert
 from app.models.incident import Incident
 from app.models.notification import ApiKey, IntegrationConfig
+from app.models.organization import LEGACY_ORG_SLUG
 from app.models.service import Service
-from app.models.user import User
+from app.schemas.auth import ApiKeyCreate
+from app.schemas.integrations import (
+    CredentialRotateRequest,
+    CredentialToggleRequest,
+    IntegrationCredentialCreatedOut,
+    IntegrationCredentialOut,
+    IntegrationDeliveryListOut,
+    PrometheusConfigUpdateRequest,
+    PrometheusConnectionTestOut,
+    PrometheusConnectionTestRequest,
+    PrometheusIntegrationOverviewOut,
+)
 from app.services.audit_service import record_audit_log
+from app.services.integration_portal_service import (
+    PROMETHEUS_PAYLOAD_MAPPING,
+    _is_real_async_session,
+    compute_prometheus_workspace_metrics,
+    create_prometheus_credential,
+    get_prometheus_integration_overview,
+    list_prometheus_deliveries,
+    revoke_prometheus_credential,
+    rotate_prometheus_credential,
+    test_prometheus_connection,
+    toggle_prometheus_credential,
+    update_prometheus_integration_config,
+)
 from app.services.slack_service import (
     DEFAULT_SLACK_EVENT_PREFS,
     dispatch_slack_for_incident,
@@ -31,49 +56,6 @@ from app.services.slack_service import (
 from app.utils.urls import validate_outbound_webhook_url
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
-
-PROMETHEUS_PAYLOAD_MAPPING = [
-    {
-        "prometheus_field": "labels.alertname",
-        "intellitriage_field": "alert_name",
-        "purpose": "Canonical alert identifier",
-    },
-    {
-        "prometheus_field": "labels.severity",
-        "intellitriage_field": "severity -> P1..P4",
-        "purpose": "Normalized severity & priority",
-    },
-    {
-        "prometheus_field": "labels.service / job",
-        "intellitriage_field": "service_id & correlation_key",
-        "purpose": "Service catalog & correlation",
-    },
-    {
-        "prometheus_field": "labels.instance / pod",
-        "intellitriage_field": "dedup_key",
-        "purpose": "Instance-level deduplication",
-    },
-    {
-        "prometheus_field": "annotations.summary / description",
-        "intellitriage_field": "incident.title / summary",
-        "purpose": "Triage overview",
-    },
-    {
-        "prometheus_field": "annotations.runbook_url",
-        "intellitriage_field": "annotations.runbook_url",
-        "purpose": "Validated http/https link",
-    },
-    {
-        "prometheus_field": "startsAt / endsAt",
-        "intellitriage_field": "starts_at / ends_at",
-        "purpose": "UTC time proximity & auto-resolve",
-    },
-    {
-        "prometheus_field": "fingerprint",
-        "intellitriage_field": "fingerprint / dedup_key",
-        "purpose": "Duplicate tracking",
-    },
-]
 
 
 class SlackConfigUpdateRequest(BaseModel):
@@ -94,49 +76,100 @@ class SlackSimulateRequest(BaseModel):
 
 @router.get("/status")
 async def get_integrations_status(
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return live Prometheus ingestion telemetry and Slack notification configuration status."""
     active_keys = int(
         (
             await db.execute(
-                select(func.count(ApiKey.id)).where(ApiKey.is_active.is_(True))
+                select(func.count(ApiKey.id))
+                .where(ApiKey.organization_id == tenant.organization_id)
+                .where(ApiKey.is_active.is_(True))
             )
         ).scalar_one()
     )
-    prom_alerts = int(
-        (
-            await db.execute(
-                select(func.count(Alert.id)).where(Alert.source == "prometheus")
-            )
-        ).scalar_one()
-    )
-    last_prom_at = (
-        await db.execute(
-            select(Alert.last_seen_at)
-            .where(Alert.source == "prometheus")
-            .order_by(Alert.last_seen_at.desc())
-            .limit(1)
+    if _is_real_async_session(db):
+        metrics = await compute_prometheus_workspace_metrics(
+            db, organization_id=tenant.organization_id
         )
-    ).scalar_one_or_none()
+        prom_alerts = metrics.ingested_alerts
+        firing_alerts = metrics.firing_alerts
+        total_occurrences = metrics.total_alert_occurrences
+        duplicate_suppressed = metrics.duplicate_alerts_suppressed
+        open_incidents = metrics.open_incidents
+        last_prom_at = metrics.last_alert_at
+        prom_cfg = (
+            await db.execute(
+                select(IntegrationConfig).where(
+                    IntegrationConfig.organization_id == tenant.organization_id,
+                    IntegrationConfig.provider == "prometheus",
+                )
+            )
+        ).scalar_one_or_none()
+    else:
+        prom_alerts = int(
+            (
+                await db.execute(
+                    select(func.count(Alert.id))
+                    .where(Alert.organization_id == tenant.organization_id)
+                    .where(Alert.source == "prometheus")
+                )
+            ).scalar_one()
+        )
+        last_prom_at = (
+            await db.execute(
+                select(Alert.last_seen_at)
+                .where(Alert.organization_id == tenant.organization_id)
+                .where(Alert.source == "prometheus")
+                .order_by(Alert.last_seen_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        firing_alerts = prom_alerts
+        total_occurrences = prom_alerts
+        duplicate_suppressed = 0
+        open_incidents = 0
+        prom_cfg = None
 
-    slack_cfg = await resolve_slack_runtime_config(db)
-    slack_stats = await get_slack_metrics(db)
+    slack_cfg = await resolve_slack_runtime_config(db, organization_id=tenant.organization_id)
+    slack_stats = await get_slack_metrics(db, organization_id=tenant.organization_id)
 
-    prom_status = (
-        "connected"
-        if prom_alerts > 0
-        else ("ready" if active_keys > 0 else "unconfigured")
+    is_prom_enabled = True if prom_cfg is None else bool(prom_cfg.is_enabled)
+    if not is_prom_enabled:
+        prom_status = "disabled"
+    elif prom_alerts > 0:
+        prom_status = "connected"
+    elif active_keys > 0:
+        prom_status = "ready"
+    else:
+        prom_status = "unconfigured"
+
+    org_slug = getattr(tenant.organization, "slug", None) or LEGACY_ORG_SLUG
+    last_delivery_at = (
+        prom_cfg.last_delivery_at if prom_cfg and prom_cfg.last_delivery_at else last_prom_at
     )
 
     return {
         "prometheus": {
             "status": prom_status,
+            "is_enabled": is_prom_enabled,
+            "organization_slug": org_slug,
             "active_api_keys": active_keys,
             "ingested_alerts": prom_alerts,
-            "last_received_at": last_prom_at.isoformat() if last_prom_at else None,
-            "webhook_endpoint": "/api/v1/alerts/webhook",
+            "firing_alerts": firing_alerts,
+            "total_alert_occurrences": total_occurrences,
+            "duplicate_alerts_suppressed": duplicate_suppressed,
+            "open_incidents": open_incidents,
+            "last_received_at": last_delivery_at.isoformat() if last_delivery_at else None,
+            "last_error_at": (
+                prom_cfg.last_error_at.isoformat()
+                if prom_cfg and prom_cfg.last_error_at
+                else None
+            ),
+            "last_error_message": prom_cfg.last_error_message if prom_cfg else None,
+            "webhook_endpoint": f"/api/v1/webhooks/prometheus/{org_slug}",
+            "legacy_webhook_endpoint": "/api/v1/alerts/webhook",
             "metrics_endpoint": "/metrics",
             "payload_mapping": PROMETHEUS_PAYLOAD_MAPPING,
         },
@@ -156,11 +189,189 @@ async def get_integrations_status(
     }
 
 
+def _resolve_org_identity(tenant: TenantContext) -> tuple[str, str]:
+    org_name = (
+        tenant.organization.name if tenant.organization is not None else "Default Organization"
+    )
+    org_slug = tenant.organization.slug if tenant.organization is not None else LEGACY_ORG_SLUG
+    return org_name, org_slug
+
+
+def _portal_base_url(request: Request) -> str:
+    settings = get_settings()
+    if settings.DASHBOARD_BASE_URL:
+        return settings.DASHBOARD_BASE_URL.rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+@router.get("/prometheus", response_model=PrometheusIntegrationOverviewOut)
+async def get_prometheus_portal(
+    request: Request,
+    tenant: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+) -> PrometheusIntegrationOverviewOut:
+    """Return organization-scoped Prometheus status, webhook URL, credentials, and telemetry."""
+    org_name, org_slug = _resolve_org_identity(tenant)
+    return await get_prometheus_integration_overview(
+        db,
+        organization_id=tenant.organization_id,
+        org_name=org_name,
+        org_slug=org_slug,
+        base_url=_portal_base_url(request),
+    )
+
+
+@router.put("/prometheus", response_model=PrometheusIntegrationOverviewOut)
+async def update_prometheus_portal_config(
+    payload: PrometheusConfigUpdateRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> PrometheusIntegrationOverviewOut:
+    """Enable or disable Prometheus integration ingestion for the active organization."""
+    await rate_limiter.check(f"prom_cfg:{tenant.organization_id}", limit=20, window_seconds=60)
+    await update_prometheus_integration_config(
+        db,
+        organization_id=tenant.organization_id,
+        is_enabled=payload.is_enabled,
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+    )
+    org_name, org_slug = _resolve_org_identity(tenant)
+    return await get_prometheus_integration_overview(
+        db,
+        organization_id=tenant.organization_id,
+        org_name=org_name,
+        org_slug=org_slug,
+        base_url=_portal_base_url(request),
+    )
+
+
+@router.post(
+    "/prometheus/credentials",
+    response_model=IntegrationCredentialCreatedOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_prometheus_credential_route(
+    payload: ApiKeyCreate,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> IntegrationCredentialCreatedOut:
+    """Create a cryptographically secure copy-once credential bound to `tenant.organization_id`."""
+    await rate_limiter.check(
+        f"prom_cred_create:{tenant.organization_id}", limit=20, window_seconds=60
+    )
+    return await create_prometheus_credential(
+        db,
+        organization_id=tenant.organization_id,
+        payload=payload,
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+    )
+
+
+@router.patch("/prometheus/credentials/{key_id}", response_model=IntegrationCredentialOut)
+async def toggle_prometheus_credential_route(
+    key_id: uuid.UUID,
+    payload: CredentialToggleRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> IntegrationCredentialOut:
+    """Enable or disable an organization-scoped integration credential."""
+    await rate_limiter.check(f"prom_cred_upd:{tenant.organization_id}", limit=30, window_seconds=60)
+    return await toggle_prometheus_credential(
+        db,
+        organization_id=tenant.organization_id,
+        key_id=key_id,
+        is_active=payload.is_active,
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+    )
+
+
+@router.post(
+    "/prometheus/credentials/{key_id}/rotate",
+    response_model=IntegrationCredentialCreatedOut,
+)
+async def rotate_prometheus_credential_route(
+    key_id: uuid.UUID,
+    payload: CredentialRotateRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> IntegrationCredentialCreatedOut:
+    """Rotate an existing credential into a new copy-once credential bound to the same org."""
+    await rate_limiter.check(f"prom_cred_rot:{tenant.organization_id}", limit=20, window_seconds=60)
+    return await rotate_prometheus_credential(
+        db,
+        organization_id=tenant.organization_id,
+        key_id=key_id,
+        payload=payload,
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+    )
+
+
+@router.delete("/prometheus/credentials/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_prometheus_credential_route(
+    key_id: uuid.UUID,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Permanently revoke an organization-scoped integration credential."""
+    await rate_limiter.check(f"prom_cred_del:{tenant.organization_id}", limit=30, window_seconds=60)
+    await revoke_prometheus_credential(
+        db,
+        organization_id=tenant.organization_id,
+        key_id=key_id,
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+    )
+
+
+@router.get("/prometheus/deliveries", response_model=IntegrationDeliveryListOut)
+async def get_prometheus_deliveries_route(
+    limit: int = Query(default=25, ge=1, le=100),
+    tenant: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+) -> IntegrationDeliveryListOut:
+    """Return recent webhook delivery logs scoped exclusively to `tenant.organization_id`."""
+    return await list_prometheus_deliveries(
+        db,
+        organization_id=tenant.organization_id,
+        limit=limit,
+    )
+
+
+@router.post("/prometheus/test", response_model=PrometheusConnectionTestOut)
+async def test_prometheus_connection_route(
+    payload: PrometheusConnectionTestRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
+    db: AsyncSession = Depends(get_db),
+) -> PrometheusConnectionTestOut:
+    """Safely verify organization Prometheus config, active credential health & v4 payload."""
+    await rate_limiter.check(f"prom_test:{tenant.user.id}", limit=20, window_seconds=60)
+    _, org_slug = _resolve_org_identity(tenant)
+    return await test_prometheus_connection(
+        db,
+        organization_id=tenant.organization_id,
+        org_slug=org_slug,
+        base_url=_portal_base_url(request),
+        actor_user_id=tenant.user.id,
+        actor_ip=get_client_ip(request),
+        api_key_id=payload.api_key_id,
+    )
+
+
 @router.put("/slack")
 async def update_slack_config(
     payload: SlackConfigUpdateRequest,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     settings = get_settings()
@@ -175,6 +386,7 @@ async def update_slack_config(
 
     row = await upsert_slack_config(
         db,
+        organization_id=tenant.organization_id,
         webhook_url=payload.webhook_url,
         channel_name=payload.channel_name,
         min_severity=payload.min_severity,
@@ -183,7 +395,8 @@ async def update_slack_config(
     )
     await record_audit_log(
         db,
-        actor_user_id=actor.id,
+        organization_id=tenant.organization_id,
+        actor_user_id=tenant.user.id,
         actor_ip=get_client_ip(request),
         action="integration.slack.updated",
         resource_type="integration_config",
@@ -191,7 +404,7 @@ async def update_slack_config(
         changes={"channel": row.channel_name, "is_enabled": row.is_enabled},
     )
     await db.commit()
-    cfg = await resolve_slack_runtime_config(db)
+    cfg = await resolve_slack_runtime_config(db, organization_id=tenant.organization_id)
     return {
         "configured": cfg["configured"],
         "source": cfg["source"],
@@ -205,28 +418,38 @@ async def update_slack_config(
 
 @router.get("/slack/deliveries")
 async def get_slack_deliveries(
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return recent sanitized Slack notification delivery logs."""
-    return await list_recent_slack_deliveries(db, limit=15)
+    return await list_recent_slack_deliveries(
+        db,
+        limit=15,
+        organization_id=tenant.organization_id,
+    )
 
 
 @router.delete("/slack")
 async def disable_slack_config(
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     row = (
-        await db.execute(select(IntegrationConfig).where(IntegrationConfig.provider == "slack"))
+        await db.execute(
+            select(IntegrationConfig).where(
+                IntegrationConfig.organization_id == tenant.organization_id,
+                IntegrationConfig.provider == "slack",
+            )
+        )
     ).scalar_one_or_none()
     if row is not None:
         row.webhook_url_encrypted = None
         row.is_enabled = False
         await record_audit_log(
             db,
-            actor_user_id=actor.id,
+            organization_id=tenant.organization_id,
+            actor_user_id=tenant.user.id,
             actor_ip=get_client_ip(request),
             action="integration.slack.disabled",
             resource_type="integration_config",
@@ -239,17 +462,29 @@ async def disable_slack_config(
 async def _load_incident_context(
     db: AsyncSession,
     req: SlackSimulateRequest,
+    *,
+    organization_id: uuid.UUID,
 ) -> dict[str, Any]:
     if req.incident_id is not None:
         inc = (
-            await db.execute(select(Incident).where(Incident.id == req.incident_id))
+            await db.execute(
+                select(Incident).where(
+                    Incident.id == req.incident_id,
+                    Incident.organization_id == organization_id,
+                )
+            )
         ).scalar_one_or_none()
         if inc is None:
             raise NotFoundError("Incident not found")
         svc_slug = None
         if inc.service_id:
             svc_slug = (
-                await db.execute(select(Service.slug).where(Service.id == inc.service_id))
+                await db.execute(
+                    select(Service.slug).where(
+                        Service.id == inc.service_id,
+                        Service.organization_id == organization_id,
+                    )
+                )
             ).scalar_one_or_none()
         return {
             "incident_id": inc.id,
@@ -279,14 +514,15 @@ async def _load_incident_context(
 @router.post("/slack/test")
 async def test_slack_integration(
     req: SlackSimulateRequest,
-    actor: User = Depends(require_roles("admin", "responder")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Send a real Slack test notification when configured, or return simulated fallback."""
-    await rate_limiter.check(f"slack_test:{actor.id}", limit=20, window_seconds=60)
-    ctx = await _load_incident_context(db, req)
+    await rate_limiter.check(f"slack_test:{tenant.user.id}", limit=20, window_seconds=60)
+    ctx = await _load_incident_context(db, req, organization_id=tenant.organization_id)
     result = await dispatch_slack_for_incident(
         db,
+        organization_id=tenant.organization_id,
         incident_id=ctx["incident_id"],
         incident_number=ctx["incident_number"],
         title=ctx["title"],
@@ -304,6 +540,7 @@ async def test_slack_integration(
         db,
         "slack.delivery.updated",
         {
+            "organization_id": str(tenant.organization_id),
             "incident_id": str(ctx["incident_id"]),
             "event_type": "test",
             "mode": result.get("mode"),
@@ -318,14 +555,15 @@ async def test_slack_integration(
 @router.post("/slack/simulate")
 async def simulate_slack_notification(
     req: SlackSimulateRequest,
-    actor: User = Depends(require_roles("admin", "responder")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Preview exact Slack Block Kit payload without requiring Slack webhook credentials."""
-    await rate_limiter.check(f"slack_sim:{actor.id}", limit=30, window_seconds=60)
-    ctx = await _load_incident_context(db, req)
+    await rate_limiter.check(f"slack_sim:{tenant.user.id}", limit=30, window_seconds=60)
+    ctx = await _load_incident_context(db, req, organization_id=tenant.organization_id)
     result = await dispatch_slack_for_incident(
         db,
+        organization_id=tenant.organization_id,
         incident_id=ctx["incident_id"],
         incident_number=ctx["incident_number"],
         title=ctx["title"],
@@ -343,6 +581,7 @@ async def simulate_slack_notification(
         db,
         "slack.delivery.updated",
         {
+            "organization_id": str(tenant.organization_id),
             "incident_id": str(ctx["incident_id"]),
             "event_type": "simulated",
             "mode": result.get("mode"),

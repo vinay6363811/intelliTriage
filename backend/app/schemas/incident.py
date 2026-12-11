@@ -38,6 +38,8 @@ class IncidentOut(BaseModel):
     acknowledged_at: datetime | None = None
     resolved_at: datetime | None = None
     auto_resolve_enabled: bool
+    escalation_step: int = 0
+    next_escalation_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 

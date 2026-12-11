@@ -1,8 +1,45 @@
 export type UserRole = "admin" | "responder" | "viewer";
+export type OrganizationRole = "org_admin" | "engineer" | "viewer";
 export type IncidentStatus = "triggered" | "acknowledged" | "investigating" | "resolved" | "suppressed";
 export type IncidentSeverity = "P1" | "P2" | "P3" | "P4";
 export type AlertStatus = "firing" | "resolved" | "suppressed" | "expired";
 export type AlertSeverity = "critical" | "high" | "warning" | "info";
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+  is_default: boolean;
+  onboarding_completed: boolean;
+  my_role?: string | null;
+}
+
+export interface OrganizationProfile {
+  industry?: string | null;
+  company_size?: string | null;
+  primary_region?: string | null;
+  timezone?: string;
+  support_email?: string | null;
+  website?: string | null;
+  [key: string]: unknown;
+}
+
+export interface OrganizationSettings {
+  correlation_window_seconds: number;
+  auto_resolve_grace_seconds: number;
+  alert_retention_days: number;
+  slack_notifications_enabled: boolean;
+  webpush_enabled: boolean;
+  [key: string]: unknown;
+}
+
+export interface OrganizationDetail extends OrganizationSummary {
+  profile: OrganizationProfile;
+  settings: OrganizationSettings;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface User {
   id: string;
@@ -13,6 +50,7 @@ export interface User {
   timezone: string;
   last_login_at: string | null;
   created_at: string;
+  organization?: OrganizationSummary | null;
 }
 
 export interface TokenResponse {
@@ -20,6 +58,129 @@ export interface TokenResponse {
   token_type: string;
   expires_in: number;
   user: User;
+  organization?: OrganizationSummary | null;
+}
+
+export interface CompanyRegisterPayload {
+  company_name: string;
+  company_slug?: string;
+  official_email: string;
+  admin_name: string;
+  password: string;
+  industry?: string;
+  company_size?: string;
+  timezone?: string;
+}
+
+export interface CompanyRegisterResponse {
+  accepted: boolean;
+  requires_verification: boolean;
+  email_sent: boolean;
+  delivery_mode: "smtp" | "manual_dev_preview" | "not_configured";
+  message: string;
+  company_slug?: string | null;
+  dev_verification_token?: string | null;
+  verification_path?: string | null;
+}
+
+export interface VerifyEmailResponse {
+  verified: boolean;
+  message: string;
+  organization: OrganizationSummary;
+  admin_email: string;
+}
+
+export interface GenericAcceptedResponse {
+  accepted: boolean;
+  email_sent: boolean;
+  delivery_mode: "smtp" | "not_configured" | "smtp_error";
+  message: string;
+}
+
+export interface OnboardingCompletePayload {
+  industry?: string;
+  company_size?: string;
+  primary_region?: string;
+  timezone?: string;
+  initial_team_name?: string;
+  initial_service_name?: string;
+  initial_service_slug?: string;
+  initial_service_severity?: IncidentSeverity;
+  correlation_window_seconds?: number;
+  auto_resolve_grace_seconds?: number;
+  generate_initial_api_key: boolean;
+}
+
+export interface OnboardingCompleteResponse {
+  organization: OrganizationDetail;
+  created_team_slug?: string | null;
+  created_service_slug?: string | null;
+  initial_api_key_plaintext?: string | null;
+  initial_api_key_prefix?: string | null;
+}
+
+export interface OrganizationMember {
+  id: string;
+  user_id: string;
+  organization_id: string;
+  email: string;
+  full_name: string;
+  role: OrganizationRole;
+  is_active: boolean;
+  user_is_active: boolean;
+  invited_by?: string | null;
+  joined_at: string;
+  last_login_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrganizationInvitation {
+  id: string;
+  organization_id: string;
+  email: string;
+  role: OrganizationRole;
+  status: string;
+  invited_by?: string | null;
+  invited_by_email?: string | null;
+  accepted_by?: string | null;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface OrganizationInvitationCreateResponse {
+  invitation: OrganizationInvitation;
+  email_sent: boolean;
+  delivery_mode: "smtp" | "manual_dev_preview" | "not_configured";
+  message: string;
+  dev_invitation_token?: string | null;
+  invite_path?: string | null;
+}
+
+export interface InvitationPreviewResponse {
+  valid: boolean;
+  email: string;
+  role: OrganizationRole;
+  organization_id: string;
+  organization_name: string;
+  organization_slug: string;
+  expires_at: string;
+  existing_user_exists: boolean;
+}
+
+export interface InvitationAcceptResponse {
+  accepted: boolean;
+  linked_existing_user: boolean;
+  message: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: OrganizationRole;
+  organization_id: string;
+  organization_name: string;
+  organization_slug: string;
 }
 
 export interface PaginatedResponse<T> {
@@ -109,6 +270,8 @@ export interface Incident {
   acknowledged_at: string | null;
   resolved_at: string | null;
   auto_resolve_enabled: boolean;
+  escalation_step?: number;
+  next_escalation_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -170,6 +333,42 @@ export interface TeamItem {
   slug: string;
   description: string | null;
   created_at: string;
+}
+
+export interface TeamMemberItem {
+  team_id: string;
+  user_id: string;
+  team_role: "lead" | "member";
+  email: string;
+  full_name: string;
+  org_role?: string | null;
+}
+
+export type EscalationTargetType = "user" | "team" | "all_responders";
+
+export interface EscalationStepInput {
+  step_order: number;
+  delay_minutes: number;
+  target_type: EscalationTargetType;
+  target_id?: string | null;
+}
+
+export interface EscalationStepItem {
+  id: string;
+  policy_id: string;
+  step_order: number;
+  delay_minutes: number;
+  target_type: EscalationTargetType;
+  target_id: string | null;
+}
+
+export interface EscalationPolicyItem {
+  id: string;
+  name: string;
+  description: string | null;
+  steps: EscalationStepItem[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface SilenceRule {
@@ -236,6 +435,44 @@ export interface RecentActivityItem {
   created_at: string;
 }
 
+export interface RecurringIssueItem {
+  correlation_key: string;
+  title: string;
+  service_slug: string | null;
+  incident_count: number;
+  open_count: number;
+  total_alert_hits: number;
+  highest_severity: string;
+  last_seen_at: string;
+}
+
+export interface SeverityTrendPoint {
+  bucket: string;
+  p1: number;
+  p2: number;
+  p3: number;
+  p4: number;
+}
+
+export interface RootCauseSummaryItem {
+  category: string;
+  label: string;
+  incident_count: number;
+  percentage: number;
+  sample_title: string | null;
+  methodology: string;
+}
+
+export interface PushDeliveryLogItem {
+  id: string;
+  incident_id: string | null;
+  status: string;
+  dedup_tag: string | null;
+  attempt_count: number;
+  error_message: string | null;
+  sent_at: string;
+}
+
 export interface AnalyticsSummary {
   window_hours: number;
   total_incidents: number;
@@ -261,6 +498,9 @@ export interface AnalyticsSummary {
   alert_trends: AlertTrendPoint[];
   incident_trends?: IncidentTrendPoint[];
   recent_activity: RecentActivityItem[];
+  recurring_issues?: RecurringIssueItem[];
+  severity_trends?: SeverityTrendPoint[];
+  root_cause_summaries?: RootCauseSummaryItem[];
 }
 
 export interface AuditLogItem {
@@ -341,13 +581,112 @@ export interface PrometheusMappingEntry {
 }
 
 export interface PrometheusStatus {
-  status: "connected" | "ready" | "unconfigured";
+  status: "connected" | "ready" | "disabled" | "unconfigured";
+  is_enabled?: boolean;
+  organization_slug?: string;
   active_api_keys: number;
   ingested_alerts: number;
+  firing_alerts?: number;
+  total_alert_occurrences?: number;
+  duplicate_alerts_suppressed?: number;
+  open_incidents?: number;
   last_received_at: string | null;
+  last_error_at?: string | null;
+  last_error_message?: string | null;
   webhook_endpoint: string;
+  legacy_webhook_endpoint?: string;
   metrics_endpoint: string;
   payload_mapping: PrometheusMappingEntry[];
+}
+
+export interface IntegrationCredential {
+  id: string;
+  name: string;
+  key_prefix: string;
+  masked_key: string;
+  scopes: string[];
+  is_active: boolean;
+  has_hmac: boolean;
+  rotated_from_id: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface IntegrationCredentialCreated extends IntegrationCredential {
+  plaintext_key: string;
+  hmac_secret: string | null;
+  warning: string;
+}
+
+export interface IntegrationDeliveryItem {
+  id: string;
+  provider: string;
+  api_key_id: string | null;
+  key_prefix: string | null;
+  endpoint: string;
+  http_status: number;
+  status: "succeeded" | "rejected" | "failed";
+  source: string | null;
+  alert_count: number;
+  created_incidents: number;
+  deduplicated_alerts: number;
+  error_code: string | null;
+  error_message: string | null;
+  client_ip: string | null;
+  is_test: boolean;
+  idempotent_replay?: boolean;
+  created_at: string;
+}
+
+export interface IntegrationDeliveryList {
+  total: number;
+  failed_count: number;
+  items: IntegrationDeliveryItem[];
+}
+
+export interface PrometheusIntegrationOverview {
+  provider: "prometheus";
+  organization_id: string;
+  organization_name: string;
+  organization_slug: string;
+  is_enabled: boolean;
+  status: "connected" | "ready" | "disabled" | "unconfigured";
+  webhook_url: string;
+  legacy_webhook_url: string;
+  metrics_endpoint: string;
+  active_credentials_count: number;
+  total_credentials_count: number;
+  ingested_alerts: number;
+  firing_alerts?: number;
+  total_alert_occurrences?: number;
+  duplicate_alerts_suppressed?: number;
+  open_incidents?: number;
+  last_delivery_at: string | null;
+  last_delivery_status: string | null;
+  last_error_at: string | null;
+  last_error_message: string | null;
+  credentials: IntegrationCredential[];
+  payload_mapping: PrometheusMappingEntry[];
+}
+
+export interface PrometheusCheckStep {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface PrometheusConnectionTestResult {
+  ok: boolean;
+  status: string;
+  webhook_url: string;
+  is_enabled: boolean;
+  active_credentials_count: number;
+  checks: PrometheusCheckStep[];
+  sample_normalized_alert: Record<string, unknown> | null;
+  delivery_id: string | null;
+  tested_at: string;
 }
 
 export interface SlackEventPreferences {

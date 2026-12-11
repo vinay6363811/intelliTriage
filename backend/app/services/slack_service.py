@@ -15,6 +15,7 @@ from app.core.security import decrypt_secret, encrypt_secret
 from app.db.session import get_session_factory
 from app.models.incident import Incident
 from app.models.notification import IntegrationConfig, NotificationLog
+from app.models.organization import LEGACY_ORG_ID
 from app.models.service import Service
 from app.services.deduplication_service import severity_rank
 from app.utils.urls import mask_webhook_url, validate_outbound_webhook_url
@@ -146,11 +147,20 @@ def build_slack_incident_payload(
     return payload
 
 
-async def resolve_slack_runtime_config(db: AsyncSession) -> dict[str, Any]:
+async def resolve_slack_runtime_config(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> dict[str, Any]:
     """Resolve Slack webhook URL & preferences from DB integration_configs or env."""
     settings = get_settings()
     row = (
-        await db.execute(select(IntegrationConfig).where(IntegrationConfig.provider == "slack"))
+        await db.execute(
+            select(IntegrationConfig).where(
+                IntegrationConfig.organization_id == organization_id,
+                IntegrationConfig.provider == "slack",
+            )
+        )
     ).scalar_one_or_none()
 
     row_extra = getattr(row, "extra_config", None) if row is not None else None
@@ -172,7 +182,7 @@ async def resolve_slack_runtime_config(db: AsyncSession) -> dict[str, Any]:
                 "event_preferences": event_prefs,
             }
 
-    if settings.SLACK_WEBHOOK_URL.strip():
+    if organization_id == LEGACY_ORG_ID and settings.SLACK_WEBHOOK_URL.strip():
         env_url = settings.SLACK_WEBHOOK_URL.strip()
         return {
             "configured": True,
@@ -206,6 +216,7 @@ async def resolve_slack_runtime_config(db: AsyncSession) -> dict[str, Any]:
 async def upsert_slack_config(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     webhook_url: str | None,
     channel_name: str,
     min_severity: str,
@@ -214,13 +225,19 @@ async def upsert_slack_config(
 ) -> IntegrationConfig:
     """Persist Fernet-encrypted Slack webhook credentials and preferences in PostgreSQL."""
     row = (
-        await db.execute(select(IntegrationConfig).where(IntegrationConfig.provider == "slack"))
+        await db.execute(
+            select(IntegrationConfig).where(
+                IntegrationConfig.organization_id == organization_id,
+                IntegrationConfig.provider == "slack",
+            )
+        )
     ).scalar_one_or_none()
 
     encrypted = encrypt_secret(webhook_url.strip()) if webhook_url and webhook_url.strip() else None
     if row is None:
         normalized_events = normalize_slack_event_preferences(event_preferences)
         row = IntegrationConfig(
+            organization_id=organization_id,
             provider="slack",
             is_enabled=is_enabled,
             webhook_url_encrypted=encrypted,
@@ -250,6 +267,7 @@ async def upsert_slack_config(
 async def dispatch_slack_for_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     incident_number: int,
     title: str,
@@ -262,16 +280,19 @@ async def dispatch_slack_for_incident(
     event_type: str,
     force_simulate: bool = False,
     allow_duplicate: bool = False,
+    dedup_context: str | None = None,
 ) -> dict[str, Any]:
     """Send, retry cleanly, or simulate a deduplicated SSRF-checked Slack notification."""
     settings = get_settings()
-    cfg = await resolve_slack_runtime_config(db)
-    dedup_tag = f"slack:{incident_id}:{event_type}:{severity}"
+    cfg = await resolve_slack_runtime_config(db, organization_id=organization_id)
+    suffix = f":{dedup_context}" if dedup_context else ""
+    dedup_tag = f"slack:{incident_id}:{event_type}{suffix}:{severity}"
 
     if not force_simulate and not allow_duplicate:
         already_sent = (
             await db.execute(
                 select(NotificationLog.id)
+                .where(NotificationLog.organization_id == organization_id)
                 .where(NotificationLog.channel == "slack")
                 .where(NotificationLog.dedup_tag == dedup_tag)
                 .where(NotificationLog.status == "sent")
@@ -335,6 +356,7 @@ async def dispatch_slack_for_incident(
         )
         db.add(
             NotificationLog(
+                organization_id=organization_id,
                 incident_id=incident_id if not force_simulate else None,
                 channel="slack",
                 status="simulated",
@@ -360,6 +382,7 @@ async def dispatch_slack_for_incident(
         err_msg = "Blocked unsafe or unapproved Slack webhook destination URL"
         db.add(
             NotificationLog(
+                organization_id=organization_id,
                 incident_id=incident_id,
                 channel="slack",
                 status="failed",
@@ -397,6 +420,7 @@ async def dispatch_slack_for_incident(
             if 200 <= resp.status_code < 300:
                 db.add(
                     NotificationLog(
+                        organization_id=organization_id,
                         incident_id=incident_id,
                         channel="slack",
                         status="sent",
@@ -444,6 +468,7 @@ async def dispatch_slack_for_incident(
 
     db.add(
         NotificationLog(
+            organization_id=organization_id,
             incident_id=incident_id,
             channel="slack",
             status="failed",
@@ -477,6 +502,8 @@ async def dispatch_slack_for_incident(
 async def dispatch_slack_for_incident_background(
     incident_id: uuid.UUID,
     event_type: str,
+    *,
+    dedup_context: str | None = None,
 ) -> None:
     """Safely load incident context and dispatch Slack notifications in a background task."""
     try:
@@ -495,6 +522,7 @@ async def dispatch_slack_for_incident_background(
 
             result = await dispatch_slack_for_incident(
                 db,
+                organization_id=inc.organization_id,
                 incident_id=inc.id,
                 incident_number=inc.incident_number,
                 title=inc.title,
@@ -505,11 +533,13 @@ async def dispatch_slack_for_incident_background(
                 alert_count=inc.alert_count,
                 firing_alert_count=inc.firing_alert_count,
                 event_type=event_type,
+                dedup_context=dedup_context,
             )
             await event_bus.publish_in_tx(
                 db,
                 "slack.delivery.updated",
                 {
+                    "organization_id": str(inc.organization_id),
                     "incident_id": str(inc.id),
                     "service_id": str(inc.service_id) if inc.service_id else None,
                     "severity": inc.severity,
@@ -528,12 +558,17 @@ async def dispatch_slack_for_incident_background(
         )
 
 
-async def get_slack_metrics(db: AsyncSession) -> dict[str, Any]:
+async def get_slack_metrics(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> dict[str, Any]:
     """Return Slack delivery counts and latest timestamp."""
     total_sent = int(
         (
             await db.execute(
                 select(func.count(NotificationLog.id))
+                .where(NotificationLog.organization_id == organization_id)
                 .where(NotificationLog.channel == "slack")
                 .where(NotificationLog.status == "sent")
             )
@@ -542,6 +577,7 @@ async def get_slack_metrics(db: AsyncSession) -> dict[str, Any]:
     last_sent_at = (
         await db.execute(
             select(NotificationLog.sent_at)
+            .where(NotificationLog.organization_id == organization_id)
             .where(NotificationLog.channel == "slack")
             .where(NotificationLog.status == "sent")
             .order_by(NotificationLog.sent_at.desc())
@@ -557,12 +593,15 @@ async def get_slack_metrics(db: AsyncSession) -> dict[str, Any]:
 async def list_recent_slack_deliveries(
     db: AsyncSession,
     limit: int = 15,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> dict[str, Any]:
     """Return sanitized recent Slack delivery logs and failure totals."""
     total_failed = int(
         (
             await db.execute(
                 select(func.count(NotificationLog.id))
+                .where(NotificationLog.organization_id == organization_id)
                 .where(NotificationLog.channel == "slack")
                 .where(NotificationLog.status == "failed")
             )
@@ -571,6 +610,7 @@ async def list_recent_slack_deliveries(
     rows = (
         await db.execute(
             select(NotificationLog)
+            .where(NotificationLog.organization_id == organization_id)
             .where(NotificationLog.channel == "slack")
             .order_by(NotificationLog.sent_at.desc())
             .limit(limit)

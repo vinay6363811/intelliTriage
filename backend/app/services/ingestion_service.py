@@ -24,6 +24,7 @@ from app.core.metrics import (
 )
 from app.models.alert import Alert, AlertEvent, WebhookDelivery
 from app.models.incident import CorrelationRule, Incident, IncidentAlert, IncidentTimeline
+from app.models.organization import LEGACY_ORG_ID
 from app.models.service import Service, ServiceDependency
 from app.schemas.webhook import (
     AlertmanagerWebhookV4,
@@ -50,6 +51,7 @@ from app.services.deduplication_service import (
     priority_score_for_severity,
     severity_rank,
 )
+from app.services.escalation_service import compute_initial_next_escalation
 from app.services.silence_service import find_matching_silence, get_active_silences
 
 logger = structlog.get_logger(__name__)
@@ -108,7 +110,18 @@ def _prepare_batch(
             )
         )
 
-    prepared.sort(key=lambda a: (a.dedup_key, a.decision.correlation_key))
+    prepared.sort(
+        key=lambda a: (
+            a.dedup_key,
+            (
+                (a.normalized.ends_at or a.normalized.starts_at)
+                if a.normalized.status == "resolved"
+                else a.normalized.starts_at
+            ),
+            0 if a.normalized.status == "firing" else 1,
+            a.decision.correlation_key,
+        )
+    )
     return prepared
 
 
@@ -125,6 +138,7 @@ def _build_incident_title(prepared: _PreparedAlert) -> str:
 
 async def _resolve_service_id(
     db: AsyncSession,
+    organization_id: uuid.UUID,
     prepared: _PreparedAlert,
     service_cache: dict[str, uuid.UUID | None],
 ) -> uuid.UUID | None:
@@ -136,7 +150,12 @@ async def _resolve_service_id(
         return None
     if slug in service_cache:
         return service_cache[slug]
-    res = await db.execute(select(Service.id).where(Service.slug == slug))
+    res = await db.execute(
+        select(Service.id).where(
+            Service.organization_id == organization_id,
+            Service.slug == slug,
+        )
+    )
     svc_id = res.scalar_one_or_none()
     service_cache[slug] = svc_id
     return svc_id
@@ -144,12 +163,19 @@ async def _resolve_service_id(
 
 async def _load_dependency_edges(
     db: AsyncSession,
+    organization_id: uuid.UUID,
 ) -> tuple[set[tuple[str, str]], dict[uuid.UUID, str]]:
-    svc_rows = (await db.execute(select(Service.id, Service.slug))).all()
+    svc_rows = (
+        await db.execute(
+            select(Service.id, Service.slug).where(Service.organization_id == organization_id)
+        )
+    ).all()
     id_to_slug = {row[0]: row[1] for row in svc_rows}
     dep_rows = (
         await db.execute(
-            select(ServiceDependency.service_id, ServiceDependency.depends_on_service_id)
+            select(ServiceDependency.service_id, ServiceDependency.depends_on_service_id).where(
+                ServiceDependency.organization_id == organization_id
+            )
         )
     ).all()
     edges: set[tuple[str, str]] = set()
@@ -187,11 +213,13 @@ def _build_dependency_components(dependency_edges: set[tuple[str, str]]) -> dict
 
 
 def _collect_batch_lock_keys(
+    organization_id: uuid.UUID,
     prepared_items: list[_PreparedAlert],
     dep_components: dict[str, str],
 ) -> list[str]:
     """Collect deduplicated sorted advisory lock keys across dedup, correlation, & topology."""
     keys: set[str] = set()
+    org_prefix = str(organization_id)
     for item in prepared_items:
         labels = item.normalized.labels
         env = (labels.get("env") or labels.get("environment") or "default").strip().lower()
@@ -199,12 +227,12 @@ def _collect_batch_lock_keys(
         svc_slug = (labels.get("service") or labels.get("app") or "").strip().lower()
         infra_host = (labels.get("node") or labels.get("host") or "").strip().lower()
 
-        keys.add(item.dedup_key)
-        keys.add(item.decision.correlation_key)
+        keys.add(f"{org_prefix}:{item.dedup_key}")
+        keys.add(f"{org_prefix}:{item.decision.correlation_key}")
         if svc_slug and svc_slug in dep_components:
-            keys.add(f"topo:{env}:{cluster}:{dep_components[svc_slug]}")
+            keys.add(f"{org_prefix}:topo:{env}:{cluster}:{dep_components[svc_slug]}")
         if infra_host:
-            keys.add(f"infra:{env}:{cluster}:{infra_host}")
+            keys.add(f"{org_prefix}:infra:{env}:{cluster}:{infra_host}")
     return sorted(keys)
 
 
@@ -257,6 +285,7 @@ async def ingest_normalized_batch(
     db: AsyncSession,
     batch: NormalizedWebhookBatch,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     idempotency_key: str | None = None,
 ) -> tuple[IngestSummaryResponse, list[dict[str, Any]], int]:
     """Ingest a normalized alert batch with retry handling and HTTP idempotency."""
@@ -267,6 +296,7 @@ async def ingest_normalized_batch(
             return await _execute_ingestion_tx(
                 db,
                 batch,
+                organization_id=organization_id,
                 batch_hash=batch_hash,
                 idempotency_key=idempotency_key,
             )
@@ -284,7 +314,11 @@ async def ingest_normalized_batch(
                 await asyncio.sleep(0.03 * attempt)
                 continue
             WEBHOOK_REQUESTS_TOTAL.labels(status="db_error").inc()
-            logger.error("ingestion_database_failure", error=str(exc))
+            logger.error(
+                "ingestion_database_failure",
+                organization_id=str(organization_id),
+                error_type=type(exc).__name__,
+            )
             raise DatabaseUnavailableError(
                 "Database temporarily unavailable while ingesting alert batch"
             ) from exc
@@ -296,6 +330,7 @@ async def _execute_ingestion_tx(
     db: AsyncSession,
     batch: NormalizedWebhookBatch,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     batch_hash: str,
     idempotency_key: str | None,
 ) -> tuple[IngestSummaryResponse, list[dict[str, Any]], int]:
@@ -303,9 +338,12 @@ async def _execute_ingestion_tx(
     now = datetime.now(UTC)
 
     if idempotency_key:
-        await _acquire_advisory_lock(db, f"idem:{idempotency_key}")
+        await _acquire_advisory_lock(db, f"idem:{organization_id}:{idempotency_key}")
         existing_res = await db.execute(
-            select(WebhookDelivery).where(WebhookDelivery.idempotency_key == idempotency_key)
+            select(WebhookDelivery).where(
+                WebhookDelivery.organization_id == organization_id,
+                WebhookDelivery.idempotency_key == idempotency_key,
+            )
         )
         delivery = existing_res.scalar_one_or_none()
         if delivery is not None:
@@ -322,14 +360,17 @@ async def _execute_ingestion_tx(
         rules = list(
             (
                 await db.execute(
-                    select(CorrelationRule).where(CorrelationRule.is_enabled.is_(True))
+                    select(CorrelationRule).where(
+                        CorrelationRule.organization_id == organization_id,
+                        CorrelationRule.is_enabled.is_(True),
+                    )
                 )
             )
             .scalars()
             .all()
         )
-        silences = await get_active_silences(db, now)
-        dependency_edges, id_to_slug = await _load_dependency_edges(db)
+        silences = await get_active_silences(db, now, organization_id=organization_id)
+        dependency_edges, id_to_slug = await _load_dependency_edges(db, organization_id)
 
         prepared_items = _prepare_batch(
             batch,
@@ -338,14 +379,15 @@ async def _execute_ingestion_tx(
             settings.CORRELATION_DEFAULT_WINDOW_SECONDS,
         )
         dep_components = _build_dependency_components(dependency_edges)
-        for lock_key in _collect_batch_lock_keys(prepared_items, dep_components):
+        for lock_key in _collect_batch_lock_keys(organization_id, prepared_items, dep_components):
             await _acquire_advisory_lock(db, lock_key)
 
         open_incidents_rows = list(
             (
                 await db.execute(
                     select(Incident).where(
-                        Incident.status.in_(["triggered", "acknowledged", "investigating"])
+                        Incident.organization_id == organization_id,
+                        Incident.status.in_(["triggered", "acknowledged", "investigating"]),
                     )
                 )
             )
@@ -379,6 +421,7 @@ async def _execute_ingestion_tx(
             matched_silence = find_matching_silence(norm.labels, silences)
             if norm.status == "firing" and matched_silence is not None:
                 suppressed_alert = Alert(
+                    organization_id=organization_id,
                     incident_id=None,
                     fingerprint=item.fingerprint,
                     dedup_key=item.dedup_key,
@@ -401,6 +444,7 @@ async def _execute_ingestion_tx(
                 await db.flush()
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=suppressed_alert.id,
                         incident_id=None,
                         event_type="suppressed",
@@ -427,8 +471,11 @@ async def _execute_ingestion_tx(
             active_alert = (
                 await db.execute(
                     select(Alert)
-                    .where(Alert.dedup_key == item.dedup_key)
-                    .where(Alert.status == "firing")
+                    .where(
+                        Alert.organization_id == organization_id,
+                        Alert.dedup_key == item.dedup_key,
+                        Alert.status == "firing",
+                    )
                     .with_for_update()
                 )
             ).scalar_one_or_none()
@@ -436,8 +483,11 @@ async def _execute_ingestion_tx(
             recent_resolved_at = (
                 await db.execute(
                     select(Alert.last_seen_at)
-                    .where(Alert.dedup_key == item.dedup_key)
-                    .where(Alert.status == "resolved")
+                    .where(
+                        Alert.organization_id == organization_id,
+                        Alert.dedup_key == item.dedup_key,
+                        Alert.status == "resolved",
+                    )
                     .order_by(Alert.last_seen_at.desc())
                     .limit(1)
                 )
@@ -457,6 +507,7 @@ async def _execute_ingestion_tx(
             if dedup_decision.action == "noop":
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=None,
                         incident_id=None,
                         event_type="noop_resolved",
@@ -487,6 +538,7 @@ async def _execute_ingestion_tx(
                 active_alert.last_payload_hash = item.payload_hash
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=active_alert.id,
                         incident_id=active_alert.incident_id,
                         event_type="resolved",
@@ -498,7 +550,10 @@ async def _execute_ingestion_tx(
                     incident = (
                         await db.execute(
                             select(Incident)
-                            .where(Incident.id == active_alert.incident_id)
+                            .where(
+                                Incident.id == active_alert.incident_id,
+                                Incident.organization_id == organization_id,
+                            )
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
@@ -516,6 +571,7 @@ async def _execute_ingestion_tx(
                             )
                             db.add(
                                 IncidentTimeline(
+                                    organization_id=organization_id,
                                     incident_id=incident.id,
                                     actor_type="prometheus",
                                     action="all_alerts_cleared",
@@ -529,6 +585,7 @@ async def _execute_ingestion_tx(
                             db,
                             "alert.resolved",
                             {
+                                "organization_id": str(organization_id),
                                 "incident_id": str(incident.id),
                                 "alert_id": str(active_alert.id),
                                 "severity": incident.severity,
@@ -543,6 +600,7 @@ async def _execute_ingestion_tx(
                                 db,
                                 "service.health.updated",
                                 {
+                                    "organization_id": str(organization_id),
                                     "service_id": str(incident.service_id),
                                     "incident_id": str(incident.id),
                                     "severity": incident.severity,
@@ -555,6 +613,7 @@ async def _execute_ingestion_tx(
                         db,
                         "alert.resolved",
                         {
+                            "organization_id": str(organization_id),
                             "incident_id": None,
                             "alert_id": str(active_alert.id),
                             "severity": None,
@@ -593,6 +652,7 @@ async def _execute_ingestion_tx(
 
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=active_alert.id,
                         incident_id=active_alert.incident_id,
                         event_type="deduplicated",
@@ -607,7 +667,10 @@ async def _execute_ingestion_tx(
                     incident = (
                         await db.execute(
                             select(Incident)
-                            .where(Incident.id == active_alert.incident_id)
+                            .where(
+                                Incident.id == active_alert.incident_id,
+                                Incident.organization_id == organization_id,
+                            )
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
@@ -629,6 +692,7 @@ async def _execute_ingestion_tx(
                             db,
                             "alert.deduplicated",
                             {
+                                "organization_id": str(organization_id),
                                 "incident_id": str(incident.id),
                                 "alert_id": str(active_alert.id),
                                 "occurrence_count": active_alert.occurrence_count,
@@ -643,6 +707,7 @@ async def _execute_ingestion_tx(
                                 db,
                                 "alert.updated",
                                 {
+                                    "organization_id": str(organization_id),
                                     "id": str(active_alert.id),
                                     "alert_id": str(active_alert.id),
                                     "incident_id": str(incident.id),
@@ -685,11 +750,15 @@ async def _execute_ingestion_tx(
                     hist_incident = (
                         await db.execute(
                             select(Incident)
-                            .where(Incident.id == hist_corr.incident_id)
+                            .where(
+                                Incident.id == hist_corr.incident_id,
+                                Incident.organization_id == organization_id,
+                            )
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
                 hist_alert = Alert(
+                    organization_id=organization_id,
                     incident_id=hist_incident.id if hist_incident else None,
                     fingerprint=item.fingerprint,
                     dedup_key=item.dedup_key,
@@ -717,6 +786,7 @@ async def _execute_ingestion_tx(
                         hist_incident.first_triggered_at = event_time
                     db.add(
                         IncidentAlert(
+                            organization_id=organization_id,
                             incident_id=hist_incident.id,
                             alert_id=hist_alert.id,
                             correlation_reason=hist_corr.reason,
@@ -725,6 +795,7 @@ async def _execute_ingestion_tx(
                     )
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=hist_alert.id,
                         incident_id=hist_incident.id if hist_incident else None,
                         event_type="received",
@@ -773,12 +844,15 @@ async def _execute_ingestion_tx(
                 target_incident = (
                     await db.execute(
                         select(Incident)
-                        .where(Incident.id == corr_match.incident_id)
+                        .where(
+                            Incident.id == corr_match.incident_id,
+                            Incident.organization_id == organization_id,
+                        )
                         .with_for_update()
                     )
                 ).scalar_one_or_none()
 
-            service_id = await _resolve_service_id(db, item, service_cache)
+            service_id = await _resolve_service_id(db, organization_id, item, service_cache)
             svc_slug = (
                 (norm.labels.get("service") or norm.labels.get("app") or "").strip().lower()
                 or None
@@ -789,6 +863,7 @@ async def _execute_ingestion_tx(
             )
 
             new_alert = Alert(
+                organization_id=organization_id,
                 incident_id=None,
                 fingerprint=item.fingerprint,
                 dedup_key=item.dedup_key,
@@ -810,7 +885,14 @@ async def _execute_ingestion_tx(
             )
 
             if target_incident is None:
+                initial_escalation_at = await compute_initial_next_escalation(
+                    db,
+                    organization_id=organization_id,
+                    service_id=service_id,
+                    base_time=now,
+                )
                 target_incident = Incident(
+                    organization_id=organization_id,
                     title=_build_incident_title(item),
                     summary=norm.annotations.get("description") or norm.annotations.get("summary"),
                     correlation_key=corr_match.decision.correlation_key,
@@ -823,6 +905,8 @@ async def _execute_ingestion_tx(
                     first_triggered_at=event_time,
                     last_alert_at=event_time,
                     auto_resolve_enabled=True,
+                    escalation_step=0,
+                    next_escalation_at=initial_escalation_at,
                     metadata_json={
                         "matched_rule_id": (
                             str(corr_match.decision.matched_rule_id)
@@ -857,6 +941,7 @@ async def _execute_ingestion_tx(
 
                 db.add(
                     IncidentAlert(
+                        organization_id=organization_id,
                         incident_id=target_incident.id,
                         alert_id=new_alert.id,
                         correlation_reason=corr_match.reason,
@@ -865,6 +950,7 @@ async def _execute_ingestion_tx(
                 )
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=new_alert.id,
                         incident_id=target_incident.id,
                         event_type="reopened" if dedup_decision.is_flapping else "received",
@@ -873,6 +959,7 @@ async def _execute_ingestion_tx(
                 )
                 db.add(
                     IncidentTimeline(
+                        organization_id=organization_id,
                         incident_id=target_incident.id,
                         actor_type="prometheus" if norm.source == "prometheus" else "system",
                         action="created",
@@ -890,6 +977,7 @@ async def _execute_ingestion_tx(
                     db,
                     "incident.created",
                     {
+                        "organization_id": str(organization_id),
                         "id": str(target_incident.id),
                         "incident_id": str(target_incident.id),
                         "incident_number": target_incident.incident_number,
@@ -907,6 +995,7 @@ async def _execute_ingestion_tx(
                     db,
                     "alert.created",
                     {
+                        "organization_id": str(organization_id),
                         "id": str(new_alert.id),
                         "alert_id": str(new_alert.id),
                         "incident_id": str(target_incident.id),
@@ -926,6 +1015,7 @@ async def _execute_ingestion_tx(
                         db,
                         "service.health.updated",
                         {
+                            "organization_id": str(organization_id),
                             "service_id": str(target_incident.service_id),
                             "incident_id": str(target_incident.id),
                             "severity": target_incident.severity,
@@ -935,6 +1025,7 @@ async def _execute_ingestion_tx(
                     )
                 push_candidates.append(
                     {
+                        "organization_id": str(organization_id),
                         "incident_id": str(target_incident.id),
                         "incident_number": target_incident.incident_number,
                         "title": target_incident.title,
@@ -982,6 +1073,7 @@ async def _execute_ingestion_tx(
 
                 db.add(
                     IncidentAlert(
+                        organization_id=organization_id,
                         incident_id=target_incident.id,
                         alert_id=new_alert.id,
                         correlation_reason=corr_match.reason,
@@ -1001,6 +1093,7 @@ async def _execute_ingestion_tx(
                     escalated = True
                     db.add(
                         IncidentTimeline(
+                            organization_id=organization_id,
                             incident_id=target_incident.id,
                             actor_type="prometheus" if norm.source == "prometheus" else "system",
                             action="escalated",
@@ -1014,6 +1107,7 @@ async def _execute_ingestion_tx(
 
                 db.add(
                     AlertEvent(
+                        organization_id=organization_id,
                         alert_id=new_alert.id,
                         incident_id=target_incident.id,
                         event_type="reopened" if dedup_decision.is_flapping else "received",
@@ -1026,6 +1120,7 @@ async def _execute_ingestion_tx(
                 )
                 db.add(
                     IncidentTimeline(
+                        organization_id=organization_id,
                         incident_id=target_incident.id,
                         actor_type="prometheus" if norm.source == "prometheus" else "system",
                         action="alert_attached",
@@ -1042,6 +1137,7 @@ async def _execute_ingestion_tx(
                     db,
                     "incident.escalated" if escalated else "alert.attached",
                     {
+                        "organization_id": str(organization_id),
                         "incident_id": str(target_incident.id),
                         "alert_id": str(new_alert.id),
                         "alert_name": norm.alert_name,
@@ -1059,6 +1155,7 @@ async def _execute_ingestion_tx(
                     db,
                     "alert.created",
                     {
+                        "organization_id": str(organization_id),
                         "id": str(new_alert.id),
                         "alert_id": str(new_alert.id),
                         "incident_id": str(target_incident.id),
@@ -1078,6 +1175,7 @@ async def _execute_ingestion_tx(
                         db,
                         "service.health.updated",
                         {
+                            "organization_id": str(organization_id),
                             "service_id": str(target_incident.service_id),
                             "incident_id": str(target_incident.id),
                             "severity": target_incident.severity,
@@ -1088,6 +1186,7 @@ async def _execute_ingestion_tx(
                 if escalated:
                     push_candidates.append(
                         {
+                            "organization_id": str(organization_id),
                             "incident_id": str(target_incident.id),
                             "incident_number": target_incident.incident_number,
                             "title": target_incident.title,
@@ -1137,6 +1236,7 @@ async def _execute_ingestion_tx(
         if idempotency_key:
             db.add(
                 WebhookDelivery(
+                    organization_id=organization_id,
                     idempotency_key=idempotency_key,
                     source=batch.source,
                     payload_hash=batch_hash,
@@ -1150,6 +1250,7 @@ async def _execute_ingestion_tx(
     WEBHOOK_REQUESTS_TOTAL.labels(status="accepted").inc()
     logger.info(
         "webhook_alerts_ingested",
+        organization_id=str(organization_id),
         source=batch.source,
         received=len(prepared_items),
         created_incidents=counts["created"],
@@ -1167,6 +1268,7 @@ async def ingest_alertmanager_webhook(
     db: AsyncSession,
     webhook: AlertmanagerWebhookV4,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     idempotency_key: str | None = None,
 ) -> tuple[IngestSummaryResponse, list[dict[str, Any]]]:
     """Compatibility wrapper adapting Prometheus Alertmanager v4 batches."""
@@ -1174,6 +1276,7 @@ async def ingest_alertmanager_webhook(
     summary, push_candidates, _status = await ingest_normalized_batch(
         db,
         batch,
+        organization_id=organization_id,
         idempotency_key=idempotency_key,
     )
     return summary, push_candidates

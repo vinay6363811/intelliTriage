@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_metrics_access, require_roles
 from app.core.event_bus import event_bus
+from app.core.redis_client import is_redis_configured, ping_redis
 from app.db.session import get_db, get_session_factory
 from app.models.system import FoundationCheck
 from app.models.user import User
@@ -52,8 +53,28 @@ async def readiness(response: Response) -> HealthResponse:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     bus_status = "connected" if event_bus.is_connected else "reconnecting"
-    overall = "ok" if db_status == "ok" else "degraded"
-    return HealthResponse(status=overall, database=db_status, event_bus=bus_status)
+    if is_redis_configured():
+        try:
+            ok = await asyncio.wait_for(ping_redis(), timeout=2.5)
+            redis_status = "ok" if ok else "unavailable"
+        except Exception:
+            redis_status = "unavailable"
+        if redis_status != "ok":
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    else:
+        redis_status = "disabled"
+
+    overall = (
+        "ok"
+        if db_status == "ok" and redis_status in {"ok", "disabled"}
+        else "degraded"
+    )
+    return HealthResponse(
+        status=overall,
+        database=db_status,
+        event_bus=bus_status,
+        redis=redis_status,
+    )
 
 
 @router.post("/health/db-test", response_model=DatabaseProbeResponse)

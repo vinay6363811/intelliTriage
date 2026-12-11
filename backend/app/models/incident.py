@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -22,6 +23,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.models.organization import LEGACY_ORG_ID
 
 if TYPE_CHECKING:
     from app.models.alert import Alert
@@ -32,13 +34,21 @@ class CorrelationRule(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     __tablename__ = "correlation_rules"
     __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_correlation_rules_org_name"),
         CheckConstraint(
             "severity_override IS NULL OR severity_override IN ('P1', 'P2', 'P3', 'P4')",
             name="valid_severity_override",
         ),
     )
 
-    name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100, index=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -75,8 +85,35 @@ class Incident(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             "severity",
             text("last_alert_at DESC"),
         ),
+        Index(
+            "ix_incidents_org_corr_lookup",
+            "organization_id",
+            "correlation_key",
+            "status",
+            text("last_alert_at DESC"),
+        ),
+        Index(
+            "ix_incidents_org_queue_feed",
+            "organization_id",
+            "status",
+            "severity",
+            text("last_alert_at DESC"),
+        ),
+        Index(
+            "ix_incidents_escalation_due",
+            "status",
+            "next_escalation_at",
+            postgresql_where=text("status = 'triggered' AND next_escalation_at IS NOT NULL"),
+        ),
     )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
     incident_number: Mapped[int] = mapped_column(
         BigInteger,
         Identity(always=True, start=1001),
@@ -161,6 +198,13 @@ class IncidentTimeline(Base, UUIDPrimaryKeyMixin):
         Index("ix_incident_timeline_inc_created", "incident_id", "created_at"),
     )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
     incident_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("incidents.id", ondelete="CASCADE"),
@@ -198,6 +242,13 @@ class IncidentAlert(Base):
         UUID(as_uuid=True),
         ForeignKey("alerts.id", ondelete="CASCADE"),
         primary_key=True,
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
     )
     correlation_reason: Mapped[str] = mapped_column(String(255), nullable=False)
     correlation_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100)

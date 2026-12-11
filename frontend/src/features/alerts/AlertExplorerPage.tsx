@@ -258,7 +258,7 @@ export function AlertExplorerPage() {
                     </span>
                   </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-slate-400">
                     First: {formatRelativeTime(alert.first_seen_at)} • Last:{" "}
                     {formatRelativeTime(alert.last_seen_at)}
@@ -267,14 +267,14 @@ export function AlertExplorerPage() {
                   {alert.incident_id ? (
                     <button
                       onClick={() => navigate(`/incidents/${alert.incident_id}`)}
-                      className="font-medium text-cyan-400 hover:underline"
+                      className="min-h-[36px] rounded px-1.5 font-medium text-cyan-400 hover:underline"
                     >
                       Open Incident
                     </button>
                   ) : null}
                   <button
                     onClick={() => setInspectAlertId(alert.id)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
                   >
                     <History className="h-3.5 w-3.5" />
                     History
@@ -329,14 +329,19 @@ export function AlertExplorerPage() {
 
       {inspectAlertId ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-5">
+          <div className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-2xl border border-slate-800 bg-slate-900 p-5">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">Preserved Alert Event History</h3>
-              <button onClick={() => setInspectAlertId(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                aria-label="Close alert history"
+                onClick={() => setInspectAlertId(null)}
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="max-h-80 space-y-2 overflow-y-auto text-xs">
+            <div className="flex-1 space-y-2 overflow-y-auto text-xs">
               {eventsLoading ? (
                 <div className="text-slate-400">Loading history...</div>
               ) : (

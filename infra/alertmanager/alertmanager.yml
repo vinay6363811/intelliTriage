@@ -11,6 +11,8 @@ route:
 receivers:
   - name: "intellitriage-webhook"
     webhook_configs:
+      # Routes via the scoped organization Bearer API key; multi-tenant deployments
+      # may also configure explicit /api/v1/webhooks/prometheus/<org_slug> paths.
       - url: "http://backend:8000/api/v1/alerts/webhook"
         send_resolved: true
         http_config:

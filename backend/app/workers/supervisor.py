@@ -12,6 +12,10 @@ from app.core.event_bus import event_bus
 from app.db.session import get_session_factory
 from app.models.alert import AlertEvent
 from app.models.incident import Incident, IncidentTimeline
+from app.services.escalation_service import (
+    dispatch_escalation_notifications,
+    execute_due_escalations,
+)
 from app.services.notification_service import dispatch_push_for_incident_background
 from app.services.slack_service import dispatch_slack_for_incident_background
 
@@ -63,6 +67,7 @@ class BackgroundSupervisor:
                 inc.auto_resolve_at = None
                 db.add(
                     IncidentTimeline(
+                        organization_id=inc.organization_id,
                         incident_id=inc.id,
                         actor_type="system",
                         action="auto_resolved",
@@ -75,6 +80,7 @@ class BackgroundSupervisor:
                     {
                         "id": str(inc.id),
                         "incident_id": str(inc.id),
+                        "organization_id": str(inc.organization_id),
                         "status": "resolved",
                         "severity": inc.severity,
                         "service_id": str(inc.service_id) if inc.service_id else None,
@@ -88,12 +94,16 @@ class BackgroundSupervisor:
                         {
                             "service_id": str(inc.service_id),
                             "incident_id": str(inc.id),
+                            "organization_id": str(inc.organization_id),
                             "severity": inc.severity,
                             "status": "resolved",
                         },
                     )
 
-            # 2. Prune old alert_events beyond retention window
+            # 2. Execute timed escalation steps for unacknowledged triggered incidents
+            escalation_dispatches = await execute_due_escalations(db, now=now)
+
+            # 3. Prune old alert_events beyond retention window
             cutoff = now - timedelta(days=settings.ALERT_EVENTS_RETENTION_DAYS)
             await db.execute(delete(AlertEvent).where(AlertEvent.received_at < cutoff))
             await db.commit()
@@ -101,6 +111,8 @@ class BackgroundSupervisor:
         for inc in due_incidents:
             await dispatch_slack_for_incident_background(inc.id, "resolved")
             await dispatch_push_for_incident_background(inc.id, "resolved")
+
+        await dispatch_escalation_notifications(escalation_dispatches)
 
     async def _run_loop(self) -> None:
         while not self._stop.is_set():

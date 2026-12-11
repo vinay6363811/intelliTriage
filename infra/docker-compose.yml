@@ -12,11 +12,38 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-intellitriage} -d ${POSTGRES_DB:-intellitriage}"]
       interval: 5s
       timeout: 5s
       retries: 12
+    networks:
+      - intellitriage_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: intellitriage-redis
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "256mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+    ports:
+      # Bound to loopback only in dev; reset in production override
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - intellitriage_net
 
@@ -72,14 +99,18 @@ services:
       - ../.env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-intellitriage}:${POSTGRES_PASSWORD:-intellitriage_dev_pass}@postgres:5432/${POSTGRES_DB:-intellitriage}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       RUN_MIGRATIONS: "true"
       RUN_SEED: "true"
       RUN_DEMO_SEED: ${RUN_DEMO_SEED:-true}
-      UVICORN_WORKERS: "1"
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
     ports:
       - "127.0.0.1:8000:8000"
+    stop_grace_period: 35s
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4).status == 200 else 1)"]
@@ -103,7 +134,7 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:80/offline.html"]
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/offline.html"]
       interval: 20s
       timeout: 5s
       retries: 5
@@ -118,6 +149,7 @@ services:
       - "127.0.0.1:80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    stop_grace_period: 15s
     depends_on:
       backend:
         condition: service_healthy
@@ -133,6 +165,7 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   prometheus_data:
   alertmanager_data:
 

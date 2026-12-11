@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notification import AuditLog
+from app.models.organization import LEGACY_ORG_ID
 
 
 async def record_audit_log(
@@ -17,9 +18,11 @@ async def record_audit_log(
     resource_type: str,
     resource_id: str | None = None,
     changes: dict[str, Any] | None = None,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> AuditLog:
-    """Append an immutable audit log entry inside the current DB session."""
+    """Append an organization-scoped immutable audit log entry inside the current DB session."""
     entry = AuditLog(
+        organization_id=organization_id,
         actor_user_id=actor_user_id,
         actor_ip=actor_ip,
         action=action,

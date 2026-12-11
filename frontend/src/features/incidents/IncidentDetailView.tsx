@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BellRing,
   CheckCircle2,
   Clock,
   Lightbulb,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { fetchUsers } from "../../api/auth";
+import { fetchEscalationPolicies, fetchServices } from "../../api/operations";
 import {
   acknowledgeIncident,
   addIncidentComment,
@@ -24,15 +26,16 @@ import {
   splitIncident,
 } from "../../api/incidents";
 import { SafeExternalLink, SeverityBadge, StatusBadge } from "../../components/ui/Badges";
-import { useAuthStore } from "../../stores/authStore";
+import { canOperateIntegrations, useAuthStore } from "../../stores/authStore";
 import { useUIStore } from "../../stores/uiStore";
 import { formatRelativeTime } from "../../utils/format";
 
 export function IncidentDetailView({ incidentId }: { incidentId: string }) {
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
+  const organization = useAuthStore((s) => s.organization);
   const isOffline = useUIStore((s) => s.isOffline);
-  const canTriage = user?.role === "admin" || user?.role === "responder";
+  const canTriage = canOperateIntegrations(user, organization);
 
   const [comment, setComment] = useState("");
   const [selectedAlerts, setSelectedAlerts] = useState<string[]>([]);
@@ -45,9 +48,20 @@ export function IncidentDetailView({ incidentId }: { incidentId: string }) {
   });
 
   const { data: users = [] } = useQuery({
-    queryKey: ["users"],
+    queryKey: ["users", organization?.id ?? "default"],
     queryFn: fetchUsers,
     enabled: canTriage,
+  });
+
+  const { data: services = [] } = useQuery({
+    queryKey: ["services"],
+    queryFn: fetchServices,
+    enabled: Boolean(incident?.service_id),
+  });
+  const { data: policies = [] } = useQuery({
+    queryKey: ["escalation-policies"],
+    queryFn: fetchEscalationPolicies,
+    enabled: Boolean(incident?.service_id),
   });
 
   const invalidate = () => {
@@ -314,14 +328,98 @@ export function IncidentDetailView({ incidentId }: { incidentId: string }) {
               className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
             >
               <option value="">Unassigned</option>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name} ({u.role})
-                </option>
-              ))}
+              {users
+                .filter((u) => u.is_active !== false)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name} ({u.role})
+                  </option>
+                ))}
             </select>
           </div>
         </div>
+
+        {/* Escalation Policy & Timer Status */}
+        {(() => {
+          const boundService = services.find((s) => s.id === incident.service_id);
+          const boundPolicy = policies.find((p) => p.id === boundService?.escalation_policy_id);
+          const totalSteps = boundPolicy?.steps.length ?? 0;
+          const currentStep = incident.escalation_step ?? 0;
+          const hasNext = Boolean(incident.next_escalation_at);
+          const isStopped = incident.status !== "triggered";
+          const policyEvents = incident.timeline_entries.filter(
+            (e) => e.action === "policy_escalated",
+          );
+
+          let statusLabel = "No active escalation";
+          let statusTone = "bg-slate-800 text-slate-300";
+          if (incident.status === "acknowledged") {
+            statusLabel = "Acknowledged (stopped)";
+            statusTone = "bg-amber-500/20 text-amber-200";
+          } else if (isStopped) {
+            statusLabel = `Stopped (${incident.status})`;
+            statusTone = "bg-emerald-500/15 text-emerald-300";
+          } else if (hasNext) {
+            statusLabel = "Pending next step";
+            statusTone = "bg-cyan-500/20 text-cyan-200";
+          } else if (currentStep > 0) {
+            statusLabel = "Final step reached";
+            statusTone = "bg-indigo-500/20 text-indigo-200";
+          }
+
+          return (
+            <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-white">
+                  <BellRing className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Escalation Status</span>
+                  {boundPolicy ? (
+                    <span className="font-mono text-[11px] font-normal text-cyan-300">
+                      ({boundPolicy.name})
+                    </span>
+                  ) : null}
+                </div>
+                <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusTone}`}>
+                  {statusLabel}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-1 gap-2 text-[11px] text-slate-400 sm:grid-cols-3">
+                <div>
+                  Current Step:{" "}
+                  <strong className="font-mono text-slate-200">
+                    Step {currentStep}
+                    {totalSteps > 0 ? ` / ${totalSteps}` : ""}
+                  </strong>
+                </div>
+                <div>
+                  Next Escalation:{" "}
+                  <strong
+                    className="font-mono text-slate-200"
+                    title={
+                      incident.next_escalation_at
+                        ? new Date(incident.next_escalation_at).toLocaleString()
+                        : undefined
+                    }
+                  >
+                    {incident.next_escalation_at
+                      ? `${formatRelativeTime(incident.next_escalation_at)} (${new Date(
+                          incident.next_escalation_at,
+                        ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+                      : isStopped
+                        ? "Cleared"
+                        : "None scheduled"}
+                  </strong>
+                </div>
+                <div>
+                  Policy Notifications:{" "}
+                  <strong className="font-mono text-slate-200">
+                    {policyEvents.length} dispatched
+                  </strong>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Root-Cause Hypotheses */}

@@ -32,7 +32,7 @@ async def incidents_websocket(
         )
         return
 
-    user_id, role = identity
+    user_id, role, org_id = identity
     if not ws_manager.is_role_allowed(role):
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
@@ -75,6 +75,7 @@ async def incidents_websocket(
         role=role,
         min_severity=normalized_severity,
         service_id=normalized_service_id,
+        organization_id=org_id,
     )
 
     await websocket.send_json(

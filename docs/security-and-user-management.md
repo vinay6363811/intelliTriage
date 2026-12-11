@@ -18,19 +18,19 @@ This document describes IntelliTriage's security controls and how a company admi
 
 ---
 
-## 2. Role-Based Access Control (RBAC)
+## 2. Organization-Scoped Role-Based Access Control (RBAC)
 
-IntelliTriage enforces three strict company roles across backend FastAPI dependencies (`require_roles(...)`) and React views:
+IntelliTriage derives an authoritative `TenantContext` on every authenticated request (`require_tenant_roles(...)`, never trusting client-supplied `organization_id`) and enforces three tenant roles (`org_admin`, `engineer`, `viewer`; mapped cleanly from legacy aliases `admin`/`responder`/`viewer`):
 
-| Capability | `admin` | `responder` (DevOps Engineer) | `viewer` (Read-Only) |
+| Capability | `org_admin` (`admin`) | `engineer` (`responder`) | `viewer` (Read-Only) |
 | --- | --- | --- | --- |
-| View incidents, alerts, analytics, service health | Yes | Yes | Yes |
+| View org incidents, alerts, analytics, service health, teams, escalation policies | Yes | Yes | Yes |
 | Acknowledge, investigate, resolve, reopen, comment, assign, merge, split incidents | Yes | Yes | **403 Denied** |
 | Create/expire maintenance silences & run Alert Simulator / Slack Test | Yes | Yes | **403 Denied** |
-| View user directory (`GET /api/v1/users`) for incident assignment | Yes | Yes | **403 Denied** |
-| Create/edit users, change roles, disable users, reset passwords | Yes | **403 Denied** | **403 Denied** |
-| Manage Webhook API keys & Slack integration credentials | Yes | **403 Denied** | **403 Denied** |
-| Manage Services, Teams, Service Dependencies & Correlation Rules | Yes | **403 Denied** | **403 Denied** |
+| View org user directory for incident assignment | Yes | Yes | **403 Denied** |
+| Invite/remove org members, manage roles, legacy `/users` admin controls | Yes | **403 Denied** | **403 Denied** |
+| Manage Prometheus credentials & Slack integration secrets | Yes | **403 Denied** | **403 Denied** |
+| Manage Services, On-Call Teams/Rosters, Dependencies, Escalation Policies & Correlation Rules | Yes | **403 Denied** | **403 Denied** |
 | Inspect Security Audit Logs (`GET /api/v1/audit-logs`) | Yes | **403 Denied** | **403 Denied** |
 | Execute DB diagnostic write probe (`POST /health/db-test`) | Yes | **403 Denied** | **403 Denied** |
 

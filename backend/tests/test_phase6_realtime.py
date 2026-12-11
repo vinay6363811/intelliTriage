@@ -15,6 +15,7 @@ from app.core.event_bus import event_bus
 from app.core.ws_manager import _ALLOWED_WS_EVENT_TYPES, WebSocketManager, ws_manager
 from app.main import app
 from app.models.incident import Incident
+from app.models.organization import LEGACY_ORG_ID
 from app.models.service import Service
 from app.models.user import User
 from app.services.alert_adapters import adapt_webhook_payload
@@ -199,7 +200,11 @@ async def test_ws_manager_event_filtering_scoping_and_secret_redaction() -> None
             "event_id": "e0",
             "type": "custom.unlisted",
             "timestamp": datetime.now(UTC).isoformat(),
-            "payload": {"severity": "P1", "service_id": svc_a},
+            "payload": {
+                "organization_id": str(LEGACY_ORG_ID),
+                "severity": "P1",
+                "service_id": svc_a,
+            },
         }
     )
     assert len(ws_all.sent_texts) == 0
@@ -210,7 +215,12 @@ async def test_ws_manager_event_filtering_scoping_and_secret_redaction() -> None
             "event_id": "e1",
             "type": "alert.deduplicated",
             "timestamp": datetime.now(UTC).isoformat(),
-            "payload": {"severity": "P3", "service_id": svc_a, "occurrence_count": 4},
+            "payload": {
+                "organization_id": str(LEGACY_ORG_ID),
+                "severity": "P3",
+                "service_id": svc_a,
+                "occurrence_count": 4,
+            },
         }
     )
     assert len(ws_scoped.sent_texts) == 0
@@ -222,7 +232,11 @@ async def test_ws_manager_event_filtering_scoping_and_secret_redaction() -> None
             "event_id": "e2",
             "type": "incident.created",
             "timestamp": datetime.now(UTC).isoformat(),
-            "payload": {"severity": "P1", "service_id": svc_b},
+            "payload": {
+                "organization_id": str(LEGACY_ORG_ID),
+                "severity": "P1",
+                "service_id": svc_b,
+            },
         }
     )
     assert len(ws_scoped.sent_texts) == 0
@@ -235,6 +249,7 @@ async def test_ws_manager_event_filtering_scoping_and_secret_redaction() -> None
             "type": "incident.escalated",
             "timestamp": datetime.now(UTC).isoformat(),
             "payload": {
+                "organization_id": str(LEGACY_ORG_ID),
                 "severity": "P1",
                 "service_id": svc_a,
                 "api_key": "it_secret_123",

@@ -9,14 +9,15 @@ import {
   fetchCorrelationRules,
   toggleCorrelationRule,
 } from "../../api/operations";
-import { useAuthStore } from "../../stores/authStore";
+import { canOperateIntegrations, isOrgAdminUser, useAuthStore } from "../../stores/authStore";
 import type { CorrelationDryRunResponse, IncidentSeverity } from "../../types/api";
 
 export function CorrelationRulesPage() {
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const isAdmin = user?.role === "admin";
-  const canTest = isAdmin || user?.role === "responder";
+  const organization = useAuthStore((s) => s.organization);
+  const isAdmin = isOrgAdminUser(user, organization);
+  const canTest = canOperateIntegrations(user, organization);
 
   const [name, setName] = useState("");
   const [priority, setPriority] = useState(25);

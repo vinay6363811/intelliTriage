@@ -18,3 +18,4 @@ class HealthResponse(BaseModel):
     status: str
     database: str | None = None
     event_bus: str | None = None
+    redis: str | None = None

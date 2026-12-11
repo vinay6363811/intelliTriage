@@ -1,18 +1,34 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Activity, Lock, Mail } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Activity, Lock, Mail, WifiOff } from "lucide-react";
 
 import { loginRequest } from "../../api/auth";
 import { ApiError } from "../../api/client";
 import { useAuthStore } from "../../stores/authStore";
 
 export function LoginPage() {
-  const [email, setEmail] = useState("admin@intellitriage.local");
+  const location = useLocation();
+  const stateEmail = (location.state as { email?: string } | null)?.email;
+  const [email, setEmail] = useState(stateEmail ?? "admin@intellitriage.local");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
   const setSession = useAuthStore((s) => s.setSession);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -20,8 +36,17 @@ export function LoginPage() {
     setLoading(true);
     try {
       const res = await loginRequest(email, password);
-      setSession(res.access_token, res.user);
-      navigate("/dashboard", { replace: true });
+      const org = res.organization ?? res.user.organization ?? null;
+      setSession(res.access_token, res.user, org);
+      if (
+        org &&
+        !org.onboarding_completed &&
+        (org.my_role === "org_admin" || res.user.role === "admin")
+      ) {
+        navigate("/onboarding", { replace: true });
+      } else {
+        navigate("/dashboard", { replace: true });
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -47,6 +72,19 @@ export function LoginPage() {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          {isOffline ? (
+            <div
+              data-testid="login-offline-banner"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+            >
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                You are currently offline. Live FastAPI authentication and incident updates resume
+                once connectivity is restored.
+              </span>
+            </div>
+          ) : null}
+
           <div>
             <label className="mb-1.5 block text-xs font-medium text-slate-300">Work Email</label>
             <div className="relative">
@@ -91,6 +129,23 @@ export function LoginPage() {
             {loading ? "Signing in..." : "Sign In to Incident Console"}
           </button>
         </form>
+
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-4 text-xs text-slate-400">
+          <Link to="/register" className="font-medium text-cyan-400 hover:text-cyan-300">
+            Register New Company
+          </Link>
+          <div className="flex items-center gap-3">
+            <Link to="/verify-email" className="hover:text-slate-200">
+              Verify Email
+            </Link>
+            <Link to="/accept-invite" className="hover:text-slate-200">
+              Accept Invite
+            </Link>
+            <Link to="/forgot-password" className="hover:text-slate-200">
+              Forgot Password?
+            </Link>
+          </div>
+        </div>
       </div>
     </div>
   );

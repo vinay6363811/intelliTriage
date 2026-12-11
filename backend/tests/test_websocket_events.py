@@ -12,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core.event_bus import event_bus
 from app.core.ws_manager import ws_manager
 from app.main import app
+from app.models.organization import LEGACY_ORG_ID
 
 
 def test_multi_session_websocket_sync_and_severity_filter() -> None:
@@ -46,6 +47,7 @@ def test_multi_session_websocket_sync_and_severity_filter() -> None:
                 "type": "incident.created",
                 "timestamp": datetime.now(UTC).isoformat(),
                 "payload": {
+                    "organization_id": str(LEGACY_ORG_ID),
                     "incident_id": str(uuid.uuid4()),
                     "incident_number": 1001,
                     "title": "Checkout 5xx Outage",
@@ -67,6 +69,7 @@ def test_multi_session_websocket_sync_and_severity_filter() -> None:
                 "type": "incident.created",
                 "timestamp": datetime.now(UTC).isoformat(),
                 "payload": {
+                    "organization_id": str(LEGACY_ORG_ID),
                     "incident_id": str(uuid.uuid4()),
                     "severity": "P3",
                     "title": "Disk 80%",
@@ -80,7 +83,11 @@ def test_multi_session_websocket_sync_and_severity_filter() -> None:
                 "event_id": str(uuid.uuid4()),
                 "type": "incident.acknowledged",
                 "timestamp": datetime.now(UTC).isoformat(),
-                "payload": {"incident_id": p1_event["payload"]["incident_id"], "severity": "P1"},
+                "payload": {
+                    "organization_id": str(LEGACY_ORG_ID),
+                    "incident_id": p1_event["payload"]["incident_id"],
+                    "severity": "P1",
+                },
             }
             asyncio.run(event_bus.emit_local(ack_event))
             assert pc_ws.receive_json()["type"] == "incident.acknowledged"

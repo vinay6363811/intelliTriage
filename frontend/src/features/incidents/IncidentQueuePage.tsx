@@ -22,7 +22,7 @@ import {
 } from "../../api/incidents";
 import { fetchServices } from "../../api/operations";
 import { SeverityBadge, StatusBadge } from "../../components/ui/Badges";
-import { useAuthStore } from "../../stores/authStore";
+import { canOperateIntegrations, useAuthStore } from "../../stores/authStore";
 import { useUIStore } from "../../stores/uiStore";
 import type { IncidentSeverity, IncidentStatus } from "../../types/api";
 import { formatRelativeTime } from "../../utils/format";
@@ -37,7 +37,8 @@ export function IncidentQueuePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const canTriage = user?.role === "admin" || user?.role === "responder";
+  const organization = useAuthStore((s) => s.organization);
+  const canTriage = canOperateIntegrations(user, organization);
 
   const {
     statusFilter,
@@ -466,7 +467,7 @@ export function IncidentQueuePage() {
               {routeIncidentId ? (
                 <button
                   onClick={() => navigate("/incidents")}
-                  className="text-xs font-medium text-cyan-400 hover:underline"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-800 bg-slate-900/70 px-3 text-xs font-medium text-cyan-400 hover:text-cyan-300"
                 >
                   ← Back to Incident Management
                 </button>

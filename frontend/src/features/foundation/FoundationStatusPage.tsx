@@ -379,12 +379,22 @@ export function FoundationStatusPage() {
             <div className="flex items-center gap-2">
               <Webhook className="h-4 w-4 text-cyan-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">
-                  Webhook Ingestion Test Simulator
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-white">
+                    Webhook Ingestion Test Simulator
+                  </h2>
+                  <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                    Legacy Foundation Probe
+                  </span>
+                </div>
                 <p className="text-slate-400">
                   Sends live HTTP POST requests to{" "}
-                  <code className="text-cyan-300">/api/v1/alerts/webhook</code>
+                  <code className="text-cyan-300">/api/v1/alerts/webhook</code>. For batch scenarios
+                  and real-time incident tracking, use the{" "}
+                  <a href="/simulator" className="text-cyan-300 underline hover:text-cyan-200">
+                    Alert Simulator
+                  </a>
+                  .
                 </p>
               </div>
             </div>

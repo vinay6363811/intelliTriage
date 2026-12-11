@@ -1,10 +1,12 @@
 {
+  "id": "/",
   "name": "IntelliTriage — Incident Command",
   "short_name": "IntelliTriage",
   "description": "Real-time DevOps incident triage, Prometheus alert deduplication, and correlation console.",
   "start_url": "/incidents",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#020617",
   "theme_color": "#0f172a",

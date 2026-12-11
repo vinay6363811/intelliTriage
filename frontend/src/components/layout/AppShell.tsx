@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BarChart3,
   Bell,
+  Building2,
   Download,
   Flame,
   LayoutDashboard,
@@ -23,10 +25,14 @@ import {
   Zap,
 } from "lucide-react";
 
-import { logoutRequest } from "../../api/auth";
+import {
+  fetchMyOrganizations,
+  logoutRequest,
+  switchOrganizationRequest,
+} from "../../api/auth";
 import { useOfflineAndPwaHooks } from "../../hooks/useOfflineAndPwa";
 import { useRealtimeEvents } from "../../hooks/useRealtimeEvents";
-import { useAuthStore } from "../../stores/authStore";
+import { isOrgAdminUser, useAuthStore } from "../../stores/authStore";
 import { useUIStore } from "../../stores/uiStore";
 import { SeverityBadge } from "../ui/Badges";
 
@@ -52,7 +58,45 @@ export function AppShell() {
     dismissPwaUpdate,
   } = useOfflineAndPwaHooks();
   const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const organization = useAuthStore((s) => s.organization) ?? user?.organization ?? null;
+  const setSession = useAuthStore((s) => s.setSession);
   const clearSession = useAuthStore((s) => s.clearSession);
+  const queryClient = useQueryClient();
+  const [switchingOrg, setSwitchingOrg] = useState(false);
+
+  const { data: rawMyOrgs } = useQuery({
+    queryKey: ["my-organizations"],
+    queryFn: fetchMyOrganizations,
+    enabled: Boolean(accessToken),
+  });
+  const myOrganizations = Array.isArray(rawMyOrgs) ? rawMyOrgs : [];
+
+  const handleSwitchOrganization = async (targetOrgId: string) => {
+    if (!targetOrgId || targetOrgId === organization?.id) return;
+    setSwitchingOrg(true);
+    try {
+      const res = await switchOrganizationRequest(targetOrgId);
+      const nextOrg = res.organization ?? res.user.organization ?? null;
+      await queryClient.cancelQueries();
+      useUIStore.getState().resetTenantState();
+      useAuthStore.getState().setSimulatorApiKey("");
+      setSession(res.access_token, res.user, nextOrg);
+      queryClient.clear();
+      if (nextOrg && !nextOrg.onboarding_completed && isOrgAdminUser(res.user, nextOrg)) {
+        navigate("/onboarding", { replace: true });
+      } else if (
+        location.pathname.startsWith("/incidents/") ||
+        location.pathname === "/onboarding"
+      ) {
+        navigate(location.pathname === "/onboarding" ? "/dashboard" : "/incidents", {
+          replace: true,
+        });
+      }
+    } finally {
+      setSwitchingOrg(false);
+    }
+  };
   const {
     wsStatus,
     wsReconnectAttempt,
@@ -66,6 +110,7 @@ export function AppShell() {
   } = useUIStore();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleLogout = async () => {
     try {
@@ -73,6 +118,9 @@ export function AppShell() {
     } catch {
       // Clear local session regardless
     }
+    await queryClient.cancelQueries();
+    useUIStore.getState().resetTenantState();
+    queryClient.clear();
     clearSession();
     navigate("/login");
   };
@@ -121,6 +169,31 @@ export function AppShell() {
         </nav>
 
         <div className="border-t border-slate-800/80 p-4 space-y-3">
+          {myOrganizations.length > 1 ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="org-workspace-switcher"
+                className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Workspace Switcher
+              </label>
+              <select
+                id="org-workspace-switcher"
+                aria-label="Switch organization workspace"
+                disabled={switchingOrg}
+                value={organization?.id || ""}
+                onChange={(e) => void handleSwitchOrganization(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+              >
+                {myOrganizations.map((orgOpt) => (
+                  <option key={orgOpt.id} value={orgOpt.id}>
+                    {orgOpt.name} ({orgOpt.my_role || "member"})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           {canInstall ? (
             <button
               onClick={() => void promptInstall()}
@@ -133,7 +206,17 @@ export function AppShell() {
           <div className="flex items-center justify-between text-xs">
             <div className="truncate">
               <div className="truncate font-semibold text-slate-200">{user?.full_name}</div>
-              <div className="uppercase text-slate-400">{user?.role}</div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span className="uppercase">{organization?.my_role || user?.role}</span>
+                {organization ? (
+                  <>
+                    <span>•</span>
+                    <span data-testid="active-org-name" className="truncate text-cyan-300">
+                      {organization.name}
+                    </span>
+                  </>
+                ) : null}
+              </div>
             </div>
             <button
               onClick={() => void handleLogout()}
@@ -154,8 +237,15 @@ export function AppShell() {
             <span className="text-sm font-bold text-white">IntelliTriage</span>
           </div>
 
-          <div className="hidden text-xs text-slate-400 lg:block">
-            Prometheus Alert Ingestion, Deduplication &amp; Correlation Console
+          <div className="hidden items-center gap-2 text-xs text-slate-400 lg:flex">
+            {organization ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-slate-200">
+                <Building2 className="h-3.5 w-3.5 text-cyan-400" />
+                <span>{organization.name}</span>
+                <span className="font-mono text-[10px] text-slate-400">({organization.slug})</span>
+              </span>
+            ) : null}
+            <span>Prometheus Alert Ingestion, Deduplication &amp; Correlation Console</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -277,7 +367,7 @@ export function AppShell() {
           </div>
         ) : null}
 
-        <main className="flex-1 p-4 md:p-6">
+        <main key={organization?.id ?? "default"} className="flex-1 p-4 md:p-6">
           {pwaUpdateAvailable ? (
             <div
               data-testid="pwa-update-banner"
@@ -316,6 +406,24 @@ export function AppShell() {
                 Offline mode active — sensitive incident and alert API data is not cached offline.
                 Reconnect to reach the FastAPI backend and synchronize live triage updates.
               </span>
+            </div>
+          ) : null}
+
+          {organization && !organization.onboarding_completed && organization.my_role === "org_admin" ? (
+            <div
+              data-testid="onboarding-reminder-banner"
+              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100"
+            >
+              <span>
+                Finish setting up <strong>{organization.name}</strong> (team, service catalog, and
+                initial Alertmanager API key).
+              </span>
+              <NavLink
+                to="/onboarding"
+                className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
+              >
+                Resume Onboarding
+              </NavLink>
             </div>
           ) : null}
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.alert import SilenceRule
+from app.models.organization import LEGACY_ORG_ID
 from app.schemas.alert import SilenceCreate
 from app.services.audit_service import record_audit_log
 
@@ -36,11 +37,17 @@ def alert_matches_silence(labels: dict[str, str], matchers: list[dict[str, Any]]
     return True
 
 
-async def get_active_silences(db: AsyncSession, now: datetime | None = None) -> list[SilenceRule]:
-    """Fetch currently active and non-expired silence rules."""
+async def get_active_silences(
+    db: AsyncSession,
+    now: datetime | None = None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> list[SilenceRule]:
+    """Fetch currently active and non-expired silence rules for an organization."""
     current = now or datetime.now(UTC)
     stmt = (
         select(SilenceRule)
+        .where(SilenceRule.organization_id == organization_id)
         .where(SilenceRule.is_active.is_(True))
         .where(SilenceRule.starts_at <= current)
         .where(SilenceRule.ends_at >= current)
@@ -60,8 +67,17 @@ def find_matching_silence(
     return None
 
 
-async def list_silences(db: AsyncSession, include_expired: bool = False) -> list[SilenceRule]:
-    stmt = select(SilenceRule).order_by(SilenceRule.ends_at.desc())
+async def list_silences(
+    db: AsyncSession,
+    include_expired: bool = False,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> list[SilenceRule]:
+    stmt = (
+        select(SilenceRule)
+        .where(SilenceRule.organization_id == organization_id)
+        .order_by(SilenceRule.ends_at.desc())
+    )
     if not include_expired:
         now = datetime.now(UTC)
         stmt = stmt.where(SilenceRule.is_active.is_(True)).where(SilenceRule.ends_at >= now)
@@ -74,11 +90,14 @@ async def create_silence(
     payload: SilenceCreate,
     actor_user_id: uuid.UUID,
     actor_ip: str | None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> SilenceRule:
     if payload.ends_at <= payload.starts_at:
         raise ConflictError("Silence ends_at must be after starts_at")
 
     rule = SilenceRule(
+        organization_id=organization_id,
         name=payload.name.strip(),
         matchers=[m.model_dump() for m in payload.matchers],
         starts_at=payload.starts_at,
@@ -97,6 +116,7 @@ async def create_silence(
         resource_type="silence_rule",
         resource_id=str(rule.id),
         changes={"name": rule.name, "ends_at": rule.ends_at.isoformat()},
+        organization_id=organization_id,
     )
     await db.commit()
     await db.refresh(rule)
@@ -108,8 +128,14 @@ async def expire_silence(
     silence_id: uuid.UUID,
     actor_user_id: uuid.UUID,
     actor_ip: str | None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> SilenceRule:
-    res = await db.execute(select(SilenceRule).where(SilenceRule.id == silence_id))
+    res = await db.execute(
+        select(SilenceRule)
+        .where(SilenceRule.id == silence_id)
+        .where(SilenceRule.organization_id == organization_id)
+    )
     rule = res.scalar_one_or_none()
     if rule is None:
         raise NotFoundError("Silence rule not found")
@@ -122,6 +148,7 @@ async def expire_silence(
         action="silence.expired",
         resource_type="silence_rule",
         resource_id=str(rule.id),
+        organization_id=organization_id,
     )
     await db.commit()
     await db.refresh(rule)

@@ -19,6 +19,7 @@ dependencies = [
   "structlog>=24.4.0",
   "prometheus-client>=0.21.1",
   "python-multipart>=0.0.19",
+  "redis>=5.2.0",
 ]
 
 [dependency-groups]
@@ -44,6 +45,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
   "postgres: integration tests requiring a live PostgreSQL 16 database",
+  "redis: integration tests requiring a live Redis server",
 ]
 
 [tool.ruff]

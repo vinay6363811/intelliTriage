@@ -11,8 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.config import get_settings
 from app.core.event_bus import event_bus
 from app.db.base import Base
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, set_session_factory_override
 from app.models import *  # noqa: F401, F403
+from app.models.organization import (
+    LEGACY_ORG_ID,
+    LEGACY_ORG_NAME,
+    LEGACY_ORG_SLUG,
+    Organization,
+)
 
 
 def _test_dsn() -> str:
@@ -52,9 +58,25 @@ async def pg_session_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession
         await conn.run_sync(Base.metadata.create_all)
 
     factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    previous_factory_override = set_session_factory_override(factory)
+    async with factory() as seed_session:
+        seed_session.add(
+            Organization(
+                id=LEGACY_ORG_ID,
+                name=LEGACY_ORG_NAME,
+                slug=LEGACY_ORG_SLUG,
+                status="active",
+                is_default=True,
+                onboarding_completed=True,
+                profile={"seeded": True},
+                settings={},
+            )
+        )
+        await seed_session.commit()
     try:
         yield factory
     finally:
+        set_session_factory_override(previous_factory_override)
         await event_bus.stop()
         event_bus.set_dsn_override(previous_bus_dsn)
         await dispose_engine()

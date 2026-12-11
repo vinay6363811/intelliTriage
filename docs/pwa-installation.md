@@ -6,8 +6,9 @@ IntelliTriage is built as a single unified **Progressive Web App (PWA)** backed 
 
 ## 1. Architecture Summary
 
-- **Web App Manifest**: [`frontend/public/manifest.webmanifest`](../frontend/public/manifest.webmanifest) configures `display: "standalone"`, `start_url: "/incidents"`, `theme_color: "#0f172a"`, `192x192`, `512x512`, and `maskable-512.png` icons.
-- **Service Worker & Workbox**: [`frontend/src/sw.ts`](../frontend/src/sw.ts) uses `registerType: "prompt"`, safely precaches static app assets + [`offline.html`](../frontend/public/offline.html), enforces `NetworkOnly` on all `/api/*`, `/health/*`, and `/metrics` routes (never caching incident data, alert payloads, or auth tokens/secrets), and serves `/offline.html` if navigation fails offline.
+- **Web App Manifest**: [`frontend/public/manifest.webmanifest`](../frontend/public/manifest.webmanifest) configures canonical `"id": "/"`, `display: "standalone"`, `display_override: ["standalone", "minimal-ui"]`, `start_url: "/incidents"`, `scope: "/"`, `theme_color: "#0f172a"`, `background_color: "#020617"`, PNG icons (`192x192`, `512x512`, `maskable-512.png`), and quick-launch shortcuts (`/incidents?status=triggered`, `/alerts`).
+- **Service Worker & Workbox**: [`frontend/src/sw.ts`](../frontend/src/sw.ts) uses `registerType: "prompt"`, safely precaches static frontend assets + [`offline.html`](../frontend/public/offline.html), enforces `NetworkOnly` on `/api/*`, `/health/*`, `/metrics`, non-`GET` requests, cross-origin URLs, and requests containing `Authorization` headers (never caching incident data, alert payloads, organization data, or credentials), validates same-origin paths on notification clicks, and serves `/offline.html` if uncached navigation fails offline.
+- **Android Viewport & Safe Areas**: [`frontend/index.html`](../frontend/index.html) (`viewport-fit=cover`, `mobile-web-app-capable`) and [`frontend/src/index.css`](../frontend/src/index.css) enforce `overscroll-behavior-y: contain` plus `env(safe-area-inset-*)` clearance for Android gesture navigation bars and display cutouts.
 - **VAPID Web Push**: [`backend/app/services/notification_service.py`](../backend/app/services/notification_service.py) uses `pywebpush` on the backend. Private signing keys (`VAPID_PRIVATE_KEY`) remain strictly on the server; clients receive only `VAPID_PUBLIC_KEY` via `GET /api/v1/push/vapid-public-key`.
 
 ---
@@ -33,13 +34,17 @@ When a new frontend build is deployed:
 
 ## 3. Android Chrome Installation
 
-### Option A — Production HTTPS Deployment (Recommended for On-Call)
+### Option A — Production HTTPS Website (Recommended for Android Phones)
 
-Browsers require HTTPS to install PWAs and register Web Push Subscriptions across mobile networks.
-1. Serve IntelliTriage behind TLS (HTTPS) pointing to the same FastAPI + PostgreSQL backend.
-2. Open the HTTPS URL in **Android Chrome**.
-3. Tap **Install** in the header/banner or open Chrome menu **⋮ -> Install app** / **Add to Home screen**.
-4. Confirm installation. IntelliTriage appears on your Android home screen with its app icon and opens full-screen without browser chrome.
+Android Chrome requires a valid TLS (**HTTPS**) certificate (plus `no-cache, no-store, must-revalidate` on `/sw.js`) to install the PWA via Chrome's WebAPK packager and register Web Push Subscriptions over mobile data or Wi-Fi.
+
+1. Open **Google Chrome** on your Android phone and navigate to your deployed HTTPS production URL (for example `https://app.yourdomain.com`).
+2. Sign in to your company's IntelliTriage workspace.
+3. Install using either method:
+   - Tap Chrome's automatic **Install IntelliTriage** bottom banner or tap **Settings -> Install IntelliTriage PWA** when prompted.
+   - Or open Chrome's top-right menu **⋮ -> Add to Home screen -> Install** (on newer Chrome releases it appears directly as **Install app**).
+4. Confirm **Install**. Chrome packages the Android WebAPK in the background and adds IntelliTriage to your Android app drawer and home screen with its full icon (supporting adaptive/maskable launcher icons).
+5. Launch **IntelliTriage** from the Android home screen or app drawer. It opens in standalone mode (no browser URL bar) directly to `/incidents` (or `/login` until signed in) and connects to the exact same FastAPI + PostgreSQL multi-tenant backend as desktop web users.
 
 ### Option B — USB Debugging Against Local Workstation (`localhost` exception)
 

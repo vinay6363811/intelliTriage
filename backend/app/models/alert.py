@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -20,6 +21,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.models.organization import LEGACY_ORG_ID
 
 if TYPE_CHECKING:
     from app.models.incident import Incident
@@ -40,6 +42,7 @@ class Alert(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         ),
         Index(
             "uq_alerts_active_dedup_key",
+            "organization_id",
             "dedup_key",
             unique=True,
             postgresql_where=text("status = 'firing'"),
@@ -51,8 +54,17 @@ class Alert(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             postgresql_ops={"labels": "jsonb_path_ops"},
         ),
         Index("ix_alerts_incident_status", "incident_id", "status", text("last_seen_at DESC")),
+        Index("ix_alerts_org_last_seen", "organization_id", text("last_seen_at DESC")),
+        Index("ix_alerts_org_source_status", "organization_id", "source", "status"),
     )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
     incident_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("incidents.id", ondelete="SET NULL"),
@@ -104,8 +116,16 @@ class AlertEvent(Base, UUIDPrimaryKeyMixin):
             name="valid_alert_event_type",
         ),
         Index("ix_alert_events_received_at", text("received_at DESC")),
+        Index("ix_alert_events_org_received", "organization_id", text("received_at DESC")),
     )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
     alert_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("alerts.id", ondelete="CASCADE"),
@@ -130,10 +150,20 @@ class AlertEvent(Base, UUIDPrimaryKeyMixin):
 
 
 class SilenceRule(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Time-bounded alert suppression matcher."""
+    """Time-bounded alert suppression matcher scoped to an organization."""
 
     __tablename__ = "silence_rules"
+    __table_args__ = (
+        Index("ix_silence_rules_org_ends", "organization_id", "ends_at"),
+    )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     matchers: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -148,11 +178,25 @@ class SilenceRule(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class WebhookDelivery(Base, UUIDPrimaryKeyMixin):
-    """Stores HTTP Idempotency-Key responses for safe webhook retries."""
+    """Stores organization-scoped HTTP Idempotency-Key responses for safe webhook retries."""
 
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "idempotency_key",
+            name="uq_webhook_deliveries_org_idem",
+        ),
+    )
 
-    idempotency_key: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        default=LEGACY_ORG_ID,
+        index=True,
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
     source: Mapped[str] = mapped_column(String(64), nullable=False)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status_code: Mapped[int] = mapped_column(Integer, nullable=False)

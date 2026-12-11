@@ -23,9 +23,11 @@ import {
   IncidentTrendsChart,
   SeverityDistributionChart,
 } from "../../components/ui/Charts";
+import { useAuthStore } from "../../stores/authStore";
 import { formatRelativeTime } from "../../utils/format";
 
 export function OverviewDashboardPage() {
+  const organization = useAuthStore((s) => s.organization);
   const [windowHours, setWindowHours] = useState(24);
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["analytics", windowHours],
@@ -150,7 +152,17 @@ export function OverviewDashboardPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-white">Overview Dashboard</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-white">Overview Dashboard</h1>
+            {organization ? (
+              <span
+                data-testid="overview-org-badge"
+                className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] font-medium text-cyan-300"
+              >
+                {organization.name} ({organization.slug})
+              </span>
+            ) : null}
+          </div>
           <p className="text-xs text-slate-400">
             Live Prometheus alert ingestion, deduplication efficiency, and active incident posture.
           </p>

@@ -1,27 +1,38 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BellRing,
+  Building2,
   CheckCircle2,
   Database,
   Download,
   Laptop,
   RefreshCw,
+  Save,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   Volume2,
 } from "lucide-react";
 
 import {
+  fetchPushDeliveries,
   fetchPushSubscriptions,
   sendTestPush,
   updatePushSubscriptionPreferences,
 } from "../../api/operations";
+import {
+  fetchCurrentOrganization,
+  updateOrganizationProfile,
+  updateOrganizationSettings,
+} from "../../api/organizations";
+import { ApiError } from "../../api/client";
 import { useOfflineAndPwaHooks } from "../../hooks/useOfflineAndPwa";
 import { usePushNotifications } from "../../hooks/usePushNotifications";
+import { isOrgAdminUser, useAuthStore } from "../../stores/authStore";
 import { useUIStore } from "../../stores/uiStore";
 import type { IncidentSeverity } from "../../types/api";
 
@@ -52,9 +63,99 @@ export function SettingsPage() {
   const [healthProbe, setHealthProbe] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
 
+  const setOrganization = useAuthStore((s) => s.setOrganization);
+  const user = useAuthStore((s) => s.user);
+  const storeOrg = useAuthStore((s) => s.organization);
+
+  const { data: rawOrg } = useQuery({
+    queryKey: ["current-organization"],
+    queryFn: fetchCurrentOrganization,
+  });
+  const currentOrg =
+    rawOrg && !Array.isArray(rawOrg) && typeof rawOrg.name === "string" ? rawOrg : null;
+  const isOrgAdmin = isOrgAdminUser(user, currentOrg ?? storeOrg);
+
+  const [orgName, setOrgName] = useState("");
+  const [orgIndustry, setOrgIndustry] = useState("");
+  const [orgSize, setOrgSize] = useState("11-50");
+  const [orgRegion, setOrgRegion] = useState("");
+  const [orgTimezone, setOrgTimezone] = useState("UTC");
+  const [orgSupportEmail, setOrgSupportEmail] = useState("");
+  const [orgWebsite, setOrgWebsite] = useState("");
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const [corrWindowSec, setCorrWindowSec] = useState(1800);
+  const [graceSec, setGraceSec] = useState(60);
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [slackEnabled, setSlackEnabled] = useState(true);
+  const [webpushEnabled, setWebpushEnabled] = useState(true);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!currentOrg) return;
+    setOrgName(currentOrg.name);
+    setOrgIndustry(String(currentOrg.profile?.industry || ""));
+    setOrgSize(String(currentOrg.profile?.company_size || "11-50"));
+    setOrgRegion(String(currentOrg.profile?.primary_region || ""));
+    setOrgTimezone(String(currentOrg.profile?.timezone || "UTC"));
+    setOrgSupportEmail(String(currentOrg.profile?.support_email || ""));
+    setOrgWebsite(String(currentOrg.profile?.website || ""));
+
+    if (typeof currentOrg.settings?.correlation_window_seconds === "number") {
+      setCorrWindowSec(currentOrg.settings.correlation_window_seconds);
+    }
+    if (typeof currentOrg.settings?.auto_resolve_grace_seconds === "number") {
+      setGraceSec(currentOrg.settings.auto_resolve_grace_seconds);
+    }
+    if (typeof currentOrg.settings?.alert_retention_days === "number") {
+      setRetentionDays(currentOrg.settings.alert_retention_days);
+    }
+    if (typeof currentOrg.settings?.slack_notifications_enabled === "boolean") {
+      setSlackEnabled(currentOrg.settings.slack_notifications_enabled);
+    }
+    if (typeof currentOrg.settings?.webpush_enabled === "boolean") {
+      setWebpushEnabled(currentOrg.settings.webpush_enabled);
+    }
+  }, [currentOrg]);
+
+  const updateProfileMut = useMutation({
+    mutationFn: updateOrganizationProfile,
+    onSuccess: (updated) => {
+      setOrganization(updated);
+      void queryClient.invalidateQueries({ queryKey: ["current-organization"] });
+      setProfileError(null);
+      setProfileNotice("Company profile saved.");
+    },
+    onError: (err) => {
+      setProfileNotice(null);
+      setProfileError(err instanceof ApiError ? err.message : "Failed to update company profile");
+    },
+  });
+
+  const updateSettingsMut = useMutation({
+    mutationFn: updateOrganizationSettings,
+    onSuccess: (updated) => {
+      setOrganization(updated);
+      void queryClient.invalidateQueries({ queryKey: ["current-organization"] });
+      setSettingsError(null);
+      setSettingsNotice("Organization operational settings saved.");
+    },
+    onError: (err) => {
+      setSettingsNotice(null);
+      setSettingsError(err instanceof ApiError ? err.message : "Failed to save settings");
+    },
+  });
+
   const { data: subscriptions = [] } = useQuery({
-    queryKey: ["push-subscriptions"],
+    queryKey: ["push-subscriptions", currentOrg?.id ?? storeOrg?.id ?? "default"],
     queryFn: fetchPushSubscriptions,
+  });
+
+  const { data: pushDeliveries = [] } = useQuery({
+    queryKey: ["push-deliveries", currentOrg?.id ?? storeOrg?.id ?? "default"],
+    queryFn: () => fetchPushDeliveries(10),
   });
 
   const delSubMut = useMutation({
@@ -82,6 +183,7 @@ export function SettingsPage() {
 
   const testPushMut = useMutation({
     mutationFn: (sev: IncidentSeverity) => sendTestPush(sev),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["push-deliveries"] }),
   });
 
   const runHealthProbe = async () => {
@@ -102,10 +204,287 @@ export function SettingsPage() {
       <div>
         <h1 className="text-xl font-bold text-white">Settings &amp; Cross-Platform PWA</h1>
         <p className="text-xs text-slate-400">
-          Manage PC &amp; Android Progressive Web App installation, app updates, Web Push preferences,
-          audio chimes, and backend connectivity.
+          Manage company workspace profile, organization correlation settings, PC &amp; Android
+          Progressive Web App installation, Web Push preferences, and backend connectivity.
         </p>
       </div>
+
+      {/* Company Profile & Workspace Settings */}
+      {currentOrg ? (
+        <section
+          data-testid="company-settings-section"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateProfileMut.mutate({
+                name: orgName.trim(),
+                industry: orgIndustry.trim() || null,
+                company_size: orgSize || null,
+                primary_region: orgRegion.trim() || null,
+                timezone: orgTimezone.trim() || "UTC",
+                support_email: orgSupportEmail.trim() || null,
+                website: orgWebsite.trim() || null,
+              });
+            }}
+            className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs lg:col-span-7"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Building2 className="h-4 w-4 text-cyan-400" />
+                Company Profile
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <code className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-cyan-300">
+                  {currentOrg.slug}
+                </code>
+                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 uppercase text-emerald-300">
+                  {currentOrg.status}
+                </span>
+              </div>
+            </div>
+
+            {!isOrgAdmin ? (
+              <div className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-300">
+                Read-only view: Only <strong>org_admin</strong> users can update organization
+                profile or settings.
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="org-name" className="mb-1 block text-slate-400">
+                  Company Name
+                </label>
+                <input
+                  id="org-name"
+                  type="text"
+                  required
+                  disabled={!isOrgAdmin}
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-industry" className="mb-1 block text-slate-400">
+                  Industry
+                </label>
+                <input
+                  id="org-industry"
+                  type="text"
+                  disabled={!isOrgAdmin}
+                  value={orgIndustry}
+                  onChange={(e) => setOrgIndustry(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-size" className="mb-1 block text-slate-400">
+                  Company Size
+                </label>
+                <select
+                  id="org-size"
+                  disabled={!isOrgAdmin}
+                  value={orgSize}
+                  onChange={(e) => setOrgSize(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                >
+                  <option value="1-10">1-10 employees</option>
+                  <option value="11-50">11-50 employees</option>
+                  <option value="51-200">51-200 employees</option>
+                  <option value="201-1000">201-1000 employees</option>
+                  <option value="1000+">1000+ employees</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="org-region" className="mb-1 block text-slate-400">
+                  Primary Region
+                </label>
+                <input
+                  id="org-region"
+                  type="text"
+                  disabled={!isOrgAdmin}
+                  value={orgRegion}
+                  onChange={(e) => setOrgRegion(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-support-email" className="mb-1 block text-slate-400">
+                  Incident Support Email
+                </label>
+                <input
+                  id="org-support-email"
+                  type="email"
+                  disabled={!isOrgAdmin}
+                  value={orgSupportEmail}
+                  onChange={(e) => setOrgSupportEmail(e.target.value)}
+                  placeholder="noc@company.com"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-website" className="mb-1 block text-slate-400">
+                  Company Website
+                </label>
+                <input
+                  id="org-website"
+                  type="url"
+                  disabled={!isOrgAdmin}
+                  value={orgWebsite}
+                  onChange={(e) => setOrgWebsite(e.target.value)}
+                  placeholder="https://company.com"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-timezone" className="mb-1 block text-slate-400">
+                  Default Timezone
+                </label>
+                <input
+                  id="org-timezone"
+                  type="text"
+                  disabled={!isOrgAdmin}
+                  value={orgTimezone}
+                  onChange={(e) => setOrgTimezone(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            {profileError ? (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                {profileError}
+              </div>
+            ) : null}
+            {profileNotice ? (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-emerald-200">
+                {profileNotice}
+              </div>
+            ) : null}
+
+            {isOrgAdmin ? (
+              <button
+                type="submit"
+                disabled={updateProfileMut.isPending}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {updateProfileMut.isPending ? "Saving..." : "Save Company Profile"}
+              </button>
+            ) : null}
+          </form>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateSettingsMut.mutate({
+                correlation_window_seconds: corrWindowSec,
+                auto_resolve_grace_seconds: graceSec,
+                alert_retention_days: retentionDays,
+                slack_notifications_enabled: slackEnabled,
+                webpush_enabled: webpushEnabled,
+              });
+            }}
+            className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs lg:col-span-5"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <SlidersHorizontal className="h-4 w-4 text-cyan-400" />
+              Organization Settings
+            </div>
+
+            <div className="space-y-2.5">
+              <div>
+                <label htmlFor="org-corr-window" className="mb-1 block text-slate-400">
+                  Correlation Window (seconds)
+                </label>
+                <input
+                  id="org-corr-window"
+                  type="number"
+                  min={30}
+                  max={86400}
+                  disabled={!isOrgAdmin}
+                  value={corrWindowSec}
+                  onChange={(e) => setCorrWindowSec(Number(e.target.value) || 1800)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-grace-seconds" className="mb-1 block text-slate-400">
+                  Auto-Resolve Grace (seconds)
+                </label>
+                <input
+                  id="org-grace-seconds"
+                  type="number"
+                  min={0}
+                  max={3600}
+                  disabled={!isOrgAdmin}
+                  value={graceSec}
+                  onChange={(e) => setGraceSec(Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label htmlFor="org-retention-days" className="mb-1 block text-slate-400">
+                  Alert History Retention (days)
+                </label>
+                <input
+                  id="org-retention-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  disabled={!isOrgAdmin}
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value) || 30)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white disabled:opacity-60"
+                />
+              </div>
+              <label className="flex items-center gap-2 pt-1 text-slate-300">
+                <input
+                  type="checkbox"
+                  disabled={!isOrgAdmin}
+                  checked={slackEnabled}
+                  onChange={(e) => setSlackEnabled(e.target.checked)}
+                />
+                Allow organization Slack notifications
+              </label>
+              <label className="flex items-center gap-2 text-slate-300">
+                <input
+                  type="checkbox"
+                  disabled={!isOrgAdmin}
+                  checked={webpushEnabled}
+                  onChange={(e) => setWebpushEnabled(e.target.checked)}
+                />
+                Allow Web Push notifications
+              </label>
+            </div>
+
+            {settingsError ? (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                {settingsError}
+              </div>
+            ) : null}
+            {settingsNotice ? (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-emerald-200">
+                {settingsNotice}
+              </div>
+            ) : null}
+
+            {isOrgAdmin ? (
+              <button
+                type="submit"
+                disabled={updateSettingsMut.isPending}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {updateSettingsMut.isPending ? "Saving..." : "Save Workspace Settings"}
+              </button>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
 
       {/* PWA Installation & Update Status */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -426,6 +805,43 @@ export function SettingsPage() {
             ))
           )}
         </div>
+
+        {pushDeliveries.length > 0 ? (
+          <div
+            data-testid="push-delivery-history"
+            className="space-y-2 border-t border-slate-800 pt-3"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Recent Organization Push Deliveries
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-800">
+              <table className="w-full text-left text-[11px]">
+                <thead className="bg-slate-950 text-slate-400">
+                  <tr>
+                    <th className="px-3 py-1.5">Status</th>
+                    <th className="px-3 py-1.5">Tag</th>
+                    <th className="px-3 py-1.5">Detail</th>
+                    <th className="px-3 py-1.5">Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 bg-slate-950/60 text-slate-300">
+                  {pushDeliveries.map((d) => (
+                    <tr key={d.id}>
+                      <td className="px-3 py-1.5 font-mono uppercase text-cyan-300">{d.status}</td>
+                      <td className="px-3 py-1.5 font-mono text-slate-400">{d.dedup_tag ?? "-"}</td>
+                      <td className="px-3 py-1.5 text-slate-400">
+                        {d.error_message ?? "Delivered"}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-slate-400">
+                        {new Date(d.sent_at).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* Platform Health Diagnostic */}

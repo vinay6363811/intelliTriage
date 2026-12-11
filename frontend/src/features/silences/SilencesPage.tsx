@@ -3,13 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellOff, Plus, Trash2 } from "lucide-react";
 
 import { createSilence, expireSilence, fetchSilences } from "../../api/operations";
-import { useAuthStore } from "../../stores/authStore";
+import { canOperateIntegrations, useAuthStore } from "../../stores/authStore";
 import { formatRelativeTime } from "../../utils/format";
 
 export function SilencesPage() {
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const canEdit = user?.role === "admin" || user?.role === "responder";
+  const organization = useAuthStore((s) => s.organization);
+  const canEdit = canOperateIntegrations(user, organization);
 
   const [name, setName] = useState("");
   const [matcherName, setMatcherName] = useState("env");

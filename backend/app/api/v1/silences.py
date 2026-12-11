@@ -5,9 +5,8 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_client_ip, get_current_user, require_roles
+from app.api.deps import TenantContext, get_client_ip, get_tenant_context, require_tenant_roles
 from app.db.session import get_db
-from app.models.user import User
 from app.schemas.alert import SilenceCreate, SilenceOut
 from app.services.silence_service import create_silence, expire_silence, list_silences
 
@@ -17,10 +16,14 @@ router = APIRouter(prefix="/silences", tags=["silences"])
 @router.get("", response_model=list[SilenceOut])
 async def get_silences(
     include_expired: bool = Query(default=False),
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[SilenceOut]:
-    rules = await list_silences(db, include_expired=include_expired)
+    rules = await list_silences(
+        db,
+        include_expired=include_expired,
+        organization_id=tenant.organization_id,
+    )
     return [SilenceOut.model_validate(r) for r in rules]
 
 
@@ -28,10 +31,16 @@ async def get_silences(
 async def create_silence_route(
     payload: SilenceCreate,
     request: Request,
-    actor: User = Depends(require_roles("admin", "responder")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
     db: AsyncSession = Depends(get_db),
 ) -> SilenceOut:
-    rule = await create_silence(db, payload, actor.id, get_client_ip(request))
+    rule = await create_silence(
+        db,
+        payload,
+        tenant.user.id,
+        get_client_ip(request),
+        organization_id=tenant.organization_id,
+    )
     return SilenceOut.model_validate(rule)
 
 
@@ -39,8 +48,14 @@ async def create_silence_route(
 async def expire_silence_route(
     silence_id: uuid.UUID,
     request: Request,
-    actor: User = Depends(require_roles("admin", "responder")),
+    tenant: TenantContext = Depends(require_tenant_roles("org_admin", "engineer")),
     db: AsyncSession = Depends(get_db),
 ) -> SilenceOut:
-    rule = await expire_silence(db, silence_id, actor.id, get_client_ip(request))
+    rule = await expire_silence(
+        db,
+        silence_id,
+        tenant.user.id,
+        get_client_ip(request),
+        organization_id=tenant.organization_id,
+    )
     return SilenceOut.model_validate(rule)

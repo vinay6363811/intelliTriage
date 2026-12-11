@@ -4,7 +4,7 @@ import { Activity, BellOff, GitMerge, KeyRound, MessageSquare } from "lucide-rea
 
 import { createApiKey, fetchApiKeys, revokeApiKey } from "../../api/auth";
 import { fetchIntegrationsStatus } from "../../api/operations";
-import { useAuthStore } from "../../stores/authStore";
+import { isOrgAdminUser, useAuthStore } from "../../stores/authStore";
 import type { ApiKeyCreated } from "../../types/api";
 import { CorrelationRulesPage } from "../rules/CorrelationRulesPage";
 import { SilencesPage } from "../silences/SilencesPage";
@@ -15,7 +15,9 @@ type IntegrationsTab = "prometheus" | "slack" | "keys" | "rules" | "silences";
 
 export function IntegrationsPage() {
   const queryClient = useQueryClient();
-  const isAdmin = useAuthStore((s) => s.user?.role === "admin");
+  const user = useAuthStore((s) => s.user);
+  const organization = useAuthStore((s) => s.organization);
+  const isAdmin = isOrgAdminUser(user, organization);
 
   const [tab, setTab] = useState<IntegrationsTab>("prometheus");
   const [keyName, setKeyName] = useState("");
@@ -124,7 +126,26 @@ export function IntegrationsPage() {
         <SlackIntegrationPanel slackData={statusData?.slack} isLoading={statusLoading} />
       ) : tab === "keys" ? (
         <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs">
-          <h2 className="text-sm font-semibold text-white">Webhook API Keys</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">Webhook API Keys</h2>
+              <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                Legacy Compatibility
+              </span>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Legacy direct webhook key management via <code className="text-cyan-300">/api-keys</code>.
+            For new Prometheus Alertmanager integrations, prefer the{" "}
+            <button
+              type="button"
+              onClick={() => setTab("prometheus")}
+              className="text-cyan-300 underline hover:text-cyan-200"
+            >
+              Prometheus Alertmanager
+            </button>{" "}
+            portal tab which provides credential rotation and delivery history.
+          </p>
 
           {!isAdmin ? (
             <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-400">

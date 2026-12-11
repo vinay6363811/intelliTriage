@@ -292,8 +292,11 @@ async def test_webpush_expired_410_deactivates_and_scrubs_secrets_from_logs(monk
 async def test_webhook_and_resolve_dispatch_p3_and_resolved_push(monkeypatch) -> None:
     """P3 severity alerts and incident resolution trigger Web Push for matching subscriptions."""
     inc_id = uuid.uuid4()
+    from app.models.organization import LEGACY_ORG_ID
+
     fake_inc = SimpleNamespace(
         id=inc_id,
+        organization_id=LEGACY_ORG_ID,
         incident_number=99,
         title="Elevated Queue Depth",
         summary="RabbitMQ queue rising",
@@ -496,16 +499,8 @@ async def test_pg_push_subscription_lifecycle_dedup_and_rbac(
                 await pg_db.execute(select(Incident).where(Incident.id == inc_id))
             ).scalar_one()
 
-            # 4. Created P3 push reaches ONLY Alice (Bob is P1-only) and deduplicates repeats
-            sent_first = await dispatch_push_for_incident(
-                pg_db,
-                incident_id=inc_obj.id,
-                title=f"#{inc_obj.incident_number} {inc_obj.title}",
-                body="Incident created (P3)",
-                severity="P3",
-                event_type="created",
-            )
-            assert sent_first == 1
+            # 4. Real webhook background push already reached ONLY Alice (Bob is P1-only);
+            #    re-dispatching the same event deduplicates cleanly to 0
             assert len(delivered_payloads) == 1
             assert delivered_payloads[0][0].endswith("alice-android-1")
             assert delivered_payloads[0][1]["url"] == f"/incidents/{inc_id}"
@@ -519,6 +514,7 @@ async def test_pg_push_subscription_lifecycle_dedup_and_rbac(
                 event_type="created",
             )
             assert sent_dup == 0
+            assert len(delivered_payloads) == 1
 
             # 5. Resolved P1 push reaches ONLY Alice (Bob has notify_on_resolved=False)
             sent_res = await dispatch_push_for_incident(

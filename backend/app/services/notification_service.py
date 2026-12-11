@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 from pywebpush import WebPushException, webpush
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -17,6 +17,8 @@ from app.core.metrics import WEBPUSH_DELIVERIES_TOTAL
 from app.db.session import get_session_factory
 from app.models.incident import Incident
 from app.models.notification import NotificationLog, PushSubscription
+from app.models.organization import LEGACY_ORG_ID, Organization, OrganizationMembership
+from app.models.user import User
 from app.schemas.push import PushSubscriptionCreate, PushSubscriptionUpdate
 from app.services.deduplication_service import severity_rank
 
@@ -38,6 +40,26 @@ def _send_single_webpush(
         ttl=300,
     )
     return getattr(response, "status_code", 201)
+
+
+async def list_push_deliveries(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    is_org_admin: bool,
+    limit: int = 20,
+) -> list[NotificationLog]:
+    """Return sanitized Web Push delivery history scoped strictly to one organization."""
+    stmt = (
+        select(NotificationLog)
+        .where(NotificationLog.organization_id == organization_id)
+        .where(NotificationLog.channel == "webpush")
+    )
+    if not is_org_admin:
+        stmt = stmt.where(NotificationLog.user_id == user_id)
+    stmt = stmt.order_by(NotificationLog.sent_at.desc()).limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
 
 
 def build_webpush_payload(
@@ -63,13 +85,17 @@ def build_webpush_payload(
 async def register_subscription(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     user_id: uuid.UUID,
     payload: PushSubscriptionCreate,
     user_agent: str | None,
 ) -> PushSubscription:
     """Upsert browser or Android PWA Web Push subscription for current user."""
     res = await db.execute(
-        select(PushSubscription).where(PushSubscription.endpoint == payload.endpoint)
+        select(PushSubscription).where(
+            PushSubscription.organization_id == organization_id,
+            PushSubscription.endpoint == payload.endpoint,
+        )
     )
     existing = res.scalar_one_or_none()
     now = datetime.now(UTC)
@@ -88,6 +114,7 @@ async def register_subscription(
         return existing
 
     sub = PushSubscription(
+        organization_id=organization_id,
         user_id=user_id,
         endpoint=payload.endpoint,
         p256dh=payload.keys.p256dh,
@@ -108,6 +135,7 @@ async def register_subscription(
 async def update_subscription_preferences(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     subscription_id: uuid.UUID,
     user_id: uuid.UUID,
     payload: PushSubscriptionUpdate,
@@ -115,6 +143,7 @@ async def update_subscription_preferences(
     """Update severity threshold and resolution preferences for a user's push subscription."""
     res = await db.execute(
         select(PushSubscription)
+        .where(PushSubscription.organization_id == organization_id)
         .where(PushSubscription.id == subscription_id)
         .where(PushSubscription.user_id == user_id)
     )
@@ -135,11 +164,13 @@ async def update_subscription_preferences(
 async def deactivate_subscription(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     subscription_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> None:
     res = await db.execute(
         select(PushSubscription)
+        .where(PushSubscription.organization_id == organization_id)
         .where(PushSubscription.id == subscription_id)
         .where(PushSubscription.user_id == user_id)
     )
@@ -153,22 +184,51 @@ async def deactivate_subscription(
 async def dispatch_push_for_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID | None,
     title: str,
     body: str,
     severity: str,
     event_type: str = "created",
     target_user_id: uuid.UUID | None = None,
+    target_user_ids: list[uuid.UUID] | None = None,
+    dedup_context: str | None = None,
     dedup_enabled: bool = True,
 ) -> int:
     """Send VAPID Web Push alerts honoring per-device preferences & duplicate suppression."""
     settings = get_settings()
     if not settings.VAPID_PUBLIC_KEY or not settings.VAPID_PRIVATE_KEY:
         return 0
+    if target_user_ids is not None and len(target_user_ids) == 0:
+        return 0
 
-    stmt = select(PushSubscription).where(PushSubscription.is_active.is_(True))
+    stmt = (
+        select(PushSubscription)
+        .join(User, User.id == PushSubscription.user_id)
+        .join(Organization, Organization.id == PushSubscription.organization_id)
+        .outerjoin(
+            OrganizationMembership,
+            (OrganizationMembership.user_id == PushSubscription.user_id)
+            & (OrganizationMembership.organization_id == PushSubscription.organization_id),
+        )
+        .where(PushSubscription.organization_id == organization_id)
+        .where(PushSubscription.is_active.is_(True))
+        .where(User.is_active.is_(True))
+        .where(Organization.status == "active")
+        .where(func.coalesce(Organization.settings["webpush_enabled"].astext, "true") != "false")
+        .where(
+            OrganizationMembership.is_active.is_(True)
+            | (
+                OrganizationMembership.id.is_(None)
+                & (PushSubscription.organization_id == LEGACY_ORG_ID)
+                & (User.default_organization_id == LEGACY_ORG_ID)
+            )
+        )
+    )
     if target_user_id is not None:
         stmt = stmt.where(PushSubscription.user_id == target_user_id)
+    if target_user_ids is not None:
+        stmt = stmt.where(PushSubscription.user_id.in_(target_user_ids))
 
     subs = list((await db.execute(stmt)).scalars().all())
     if not subs:
@@ -197,12 +257,14 @@ async def dispatch_push_for_incident(
 
         dedup_tag: str | None = None
         if dedup_enabled and incident_id is not None:
-            dedup_tag = f"webpush:{incident_id}:{sub.id}:{event_type}:{severity}"
+            suffix = f":{dedup_context}" if dedup_context else ""
+            dedup_tag = f"webpush:{incident_id}:{sub.id}:{event_type}{suffix}:{severity}"
             if dedup_tag in seen_user_dedup:
                 continue
             already_sent = (
                 await db.execute(
                     select(NotificationLog.id)
+                    .where(NotificationLog.organization_id == organization_id)
                     .where(NotificationLog.channel == "webpush")
                     .where(NotificationLog.status == "sent")
                     .where(NotificationLog.dedup_tag == dedup_tag)
@@ -230,6 +292,7 @@ async def dispatch_push_for_incident(
             WEBPUSH_DELIVERIES_TOTAL.labels(status="sent").inc()
             db.add(
                 NotificationLog(
+                    organization_id=organization_id,
                     incident_id=incident_id,
                     user_id=sub.user_id,
                     channel="webpush",
@@ -251,6 +314,7 @@ async def dispatch_push_for_incident(
             )
             db.add(
                 NotificationLog(
+                    organization_id=organization_id,
                     incident_id=incident_id,
                     user_id=sub.user_id,
                     channel="webpush",
@@ -277,6 +341,10 @@ async def dispatch_push_for_incident(
 async def dispatch_push_for_incident_background(
     incident_id: uuid.UUID,
     event_type: str,
+    *,
+    target_user_ids: list[uuid.UUID] | None = None,
+    dedup_context: str | None = None,
+    extra_note: str | None = None,
 ) -> None:
     """Load incident summary safely and dispatch Web Push alerts in a background task."""
     try:
@@ -291,17 +359,24 @@ async def dispatch_push_for_incident_background(
             if event_type == "resolved":
                 body = f"Incident resolved ({inc.severity}). Tap to review recovery timeline."
             elif event_type == "escalated":
-                body = f"Incident escalated to {inc.severity}. Immediate triage recommended."
+                note_part = f" ({extra_note})" if extra_note else ""
+                body = (
+                    f"Incident escalated{note_part} at {inc.severity}. "
+                    "Immediate triage recommended."
+                )
             else:
                 body = f"Incident {event_type} ({inc.severity}) requires triage."
 
             await dispatch_push_for_incident(
                 db,
+                organization_id=inc.organization_id,
                 incident_id=inc.id,
                 title=f"#{inc.incident_number} {inc.title}",
                 body=body,
                 severity=inc.severity,
                 event_type=event_type,
+                target_user_ids=target_user_ids,
+                dedup_context=dedup_context,
             )
     except Exception as exc:
         logger.warning(

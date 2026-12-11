@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.incident import CorrelationRule
+from app.models.organization import LEGACY_ORG_ID
 from app.models.service import Service
 from app.schemas.rules import CorrelationRuleCreate, CorrelationRuleUpdate
 from app.services.audit_service import record_audit_log
@@ -265,9 +266,15 @@ def select_correlated_incident(
     )
 
 
-async def list_correlation_rules(db: AsyncSession) -> list[CorrelationRule]:
+async def list_correlation_rules(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> list[CorrelationRule]:
     res = await db.execute(
-        select(CorrelationRule).order_by(CorrelationRule.priority.asc(), CorrelationRule.name.asc())
+        select(CorrelationRule)
+        .where(CorrelationRule.organization_id == organization_id)
+        .order_by(CorrelationRule.priority.asc(), CorrelationRule.name.asc())
     )
     return list(res.scalars().all())
 
@@ -277,19 +284,28 @@ async def create_correlation_rule(
     payload: CorrelationRuleCreate,
     actor_user_id: uuid.UUID,
     actor_ip: str | None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> CorrelationRule:
     existing = await db.execute(
-        select(CorrelationRule).where(CorrelationRule.name == payload.name.strip())
+        select(CorrelationRule)
+        .where(CorrelationRule.organization_id == organization_id)
+        .where(CorrelationRule.name == payload.name.strip())
     )
     if existing.scalar_one_or_none() is not None:
         raise ConflictError(f"Correlation rule '{payload.name}' already exists")
 
     if payload.target_service_id is not None:
-        svc = await db.execute(select(Service).where(Service.id == payload.target_service_id))
+        svc = await db.execute(
+            select(Service)
+            .where(Service.id == payload.target_service_id)
+            .where(Service.organization_id == organization_id)
+        )
         if svc.scalar_one_or_none() is None:
             raise NotFoundError("Target service not found")
 
     rule = CorrelationRule(
+        organization_id=organization_id,
         name=payload.name.strip(),
         description=payload.description,
         priority=payload.priority,
@@ -310,6 +326,7 @@ async def create_correlation_rule(
         resource_type="correlation_rule",
         resource_id=str(rule.id),
         changes={"name": rule.name, "priority": rule.priority},
+        organization_id=organization_id,
     )
     await db.commit()
     await db.refresh(rule)
@@ -322,13 +339,29 @@ async def update_correlation_rule(
     payload: CorrelationRuleUpdate,
     actor_user_id: uuid.UUID,
     actor_ip: str | None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> CorrelationRule:
-    res = await db.execute(select(CorrelationRule).where(CorrelationRule.id == rule_id))
+    res = await db.execute(
+        select(CorrelationRule)
+        .where(CorrelationRule.id == rule_id)
+        .where(CorrelationRule.organization_id == organization_id)
+    )
     rule = res.scalar_one_or_none()
     if rule is None:
         raise NotFoundError("Correlation rule not found")
 
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("target_service_id") is not None:
+        svc = await db.execute(
+            select(Service)
+            .where(Service.id == updates["target_service_id"])
+            .where(Service.organization_id == organization_id)
+        )
+        if svc.scalar_one_or_none() is None:
+            raise NotFoundError("Target service not found")
+
+    for field, value in updates.items():
         setattr(rule, field, value)
 
     await record_audit_log(
@@ -339,6 +372,7 @@ async def update_correlation_rule(
         resource_type="correlation_rule",
         resource_id=str(rule.id),
         changes=payload.model_dump(exclude_unset=True, mode="json"),
+        organization_id=organization_id,
     )
     await db.commit()
     await db.refresh(rule)
@@ -350,8 +384,14 @@ async def delete_correlation_rule(
     rule_id: uuid.UUID,
     actor_user_id: uuid.UUID,
     actor_ip: str | None,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
 ) -> None:
-    res = await db.execute(select(CorrelationRule).where(CorrelationRule.id == rule_id))
+    res = await db.execute(
+        select(CorrelationRule)
+        .where(CorrelationRule.id == rule_id)
+        .where(CorrelationRule.organization_id == organization_id)
+    )
     rule = res.scalar_one_or_none()
     if rule is None:
         raise NotFoundError("Correlation rule not found")
@@ -364,6 +404,7 @@ async def delete_correlation_rule(
         resource_type="correlation_rule",
         resource_id=str(rule.id),
         changes={"name": rule.name},
+        organization_id=organization_id,
     )
     await db.delete(rule)
     await db.commit()

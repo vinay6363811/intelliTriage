@@ -98,7 +98,16 @@ class ServiceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=128)
     description: str | None = Field(default=None, max_length=2000)
     owner_team_id: uuid.UUID | None = None
+    escalation_policy_id: uuid.UUID | None = None
     default_severity: Literal["P1", "P2", "P3", "P4"] = "P3"
+
+
+class ServiceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+    owner_team_id: uuid.UUID | None = None
+    escalation_policy_id: uuid.UUID | None = None
+    default_severity: Literal["P1", "P2", "P3", "P4"] | None = None
 
 
 class ServiceOut(BaseModel):
@@ -120,6 +129,11 @@ class TeamCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
 
 
+class TeamUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+
+
 class TeamOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -128,3 +142,92 @@ class TeamOut(BaseModel):
     slug: str
     description: str | None = None
     created_at: datetime
+
+
+class TeamMemberAddRequest(BaseModel):
+    user_id: uuid.UUID
+    team_role: Literal["lead", "member"] = "member"
+
+
+class TeamMemberOut(BaseModel):
+    team_id: uuid.UUID
+    user_id: uuid.UUID
+    team_role: Literal["lead", "member"]
+    email: str
+    full_name: str
+    org_role: str | None = None
+
+
+class EscalationStepCreate(BaseModel):
+    step_order: int = Field(ge=1, le=20)
+    delay_minutes: int = Field(default=0, ge=0, le=10080)
+    target_type: Literal["user", "team", "all_responders"]
+    target_id: uuid.UUID | None = None
+
+    @field_validator("target_id", mode="after")
+    @classmethod
+    def _clean_target_id(cls, value: uuid.UUID | None) -> uuid.UUID | None:
+        return value
+
+    def validate_target_binding(self) -> None:
+        if self.target_type in {"user", "team"} and self.target_id is None:
+            raise ValueError(f"target_id is required when target_type is '{self.target_type}'")
+        if self.target_type == "all_responders":
+            self.target_id = None
+
+
+class EscalationStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    policy_id: uuid.UUID
+    step_order: int
+    delay_minutes: int
+    target_type: Literal["user", "team", "all_responders"]
+    target_id: uuid.UUID | None = None
+
+
+def _validate_policy_steps(steps: list[EscalationStepCreate]) -> list[EscalationStepCreate]:
+    seen_orders: set[int] = set()
+    for step in steps:
+        step.validate_target_binding()
+        if step.step_order in seen_orders:
+            raise ValueError(f"Duplicate step_order {step.step_order} in escalation policy")
+        seen_orders.add(step.step_order)
+    return sorted(steps, key=lambda s: s.step_order)
+
+
+class EscalationPolicyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+    steps: list[EscalationStepCreate] = Field(min_length=1, max_length=10)
+
+    @field_validator("steps", mode="after")
+    @classmethod
+    def _check_steps(cls, value: list[EscalationStepCreate]) -> list[EscalationStepCreate]:
+        return _validate_policy_steps(value)
+
+
+class EscalationPolicyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+    steps: list[EscalationStepCreate] | None = Field(default=None, min_length=1, max_length=10)
+
+    @field_validator("steps", mode="after")
+    @classmethod
+    def _check_steps(
+        cls,
+        value: list[EscalationStepCreate] | None,
+    ) -> list[EscalationStepCreate] | None:
+        return _validate_policy_steps(value) if value is not None else None
+
+
+class EscalationPolicyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    description: str | None = None
+    steps: list[EscalationStepOut] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime

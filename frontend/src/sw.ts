@@ -34,10 +34,12 @@ registerRoute(
   }),
 );
 
-// Never cache API endpoints, auth tokens, health probes, metrics, or non-GET requests
+// Never cache API endpoints, auth tokens, health probes, metrics, cross-origin backends, or non-GET requests
 registerRoute(
   ({ url, request }) =>
     request.method !== "GET" ||
+    request.headers.has("authorization") ||
+    url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/health/") ||
     url.pathname.startsWith("/metrics"),
@@ -98,18 +100,23 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const notifData = (event.notification.data ?? {}) as { url?: string; incidentId?: string | null };
-  const targetUrl =
+  const rawUrl =
     notifData.url || (notifData.incidentId ? `/incidents/${notifData.incidentId}` : "/incidents");
+  const targetUrl = rawUrl.startsWith("/") && !rawUrl.startsWith("//") ? rawUrl : "/incidents";
 
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
       for (const client of windowClients) {
-        if ("focus" in client) {
-          void client.navigate(targetUrl);
+        if ("focus" in client && client.url.startsWith(self.location.origin)) {
+          await client.navigate(targetUrl);
           return client.focus();
         }
       }
       return self.clients.openWindow(targetUrl);
-    }),
+    })(),
   );
 });

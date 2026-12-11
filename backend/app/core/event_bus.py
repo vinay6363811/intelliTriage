@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.db.url import normalize_asyncpg_target
 
 logger = structlog.get_logger(__name__)
 
@@ -47,9 +48,18 @@ class PostgresEventBus:
         return previous
 
     def _resolve_listen_dsn(self) -> str:
+        """Return normalized asyncpg DSN for test inspection and LISTEN connections."""
+        dsn, _ = self._resolve_listen_target()
+        return dsn
+
+    def _resolve_listen_target(self) -> tuple[str, dict[str, Any]]:
         """Use explicit test override when configured, otherwise production DATABASE_URL."""
         settings = get_settings()
-        return _to_asyncpg_dsn(self._dsn_override or settings.DATABASE_URL)
+        return normalize_asyncpg_target(
+            self._dsn_override or settings.DATABASE_URL,
+            for_sqlalchemy=False,
+            connect_timeout=settings.DB_CONNECT_TIMEOUT_SECONDS,
+        )
 
     def subscribe(self, callback: EventCallback) -> None:
         """Register an async listener invoked on each incoming event payload."""
@@ -129,13 +139,13 @@ class PostgresEventBus:
         self._connected_event.clear()
 
     async def _listen_loop(self) -> None:
-        dsn = self._resolve_listen_dsn()
+        dsn, connect_args = self._resolve_listen_target()
         backoff = 1.0
 
         while not self._stop_event.is_set():
             conn: asyncpg.Connection | None = None
             try:
-                conn = await asyncpg.connect(dsn, timeout=3.0)
+                conn = await asyncpg.connect(dsn, **connect_args)
                 loop = asyncio.get_running_loop()
 
                 def _on_notify(

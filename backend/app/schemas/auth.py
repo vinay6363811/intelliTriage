@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.security import validate_password_strength
+from app.schemas.organization import OrganizationSummaryOut
 
 UserRole = Literal["admin", "responder", "viewer"]
 
@@ -28,6 +29,7 @@ class UserOut(BaseModel):
     timezone: str
     last_login_at: datetime | None = None
     created_at: datetime
+    organization: OrganizationSummaryOut | None = None
 
 
 class UserCreate(BaseModel):
@@ -73,6 +75,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     user: UserOut
+    organization: OrganizationSummaryOut | None = None
 
 
 class WSTicketResponse(BaseModel):

@@ -7,12 +7,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.api.deps import get_current_user, verify_webhook_request
+from app.api.deps import TenantContext, get_tenant_context, verify_webhook_request
 from app.api.v1.webhooks import handle_webhook_bytes
 from app.core.exceptions import NotFoundError
 from app.db.session import get_db
 from app.models.alert import Alert, AlertEvent
-from app.models.user import User
 from app.schemas.alert import AlertEventOut, AlertOut
 from app.schemas.common import PaginatedResponse
 from app.schemas.webhook import IngestSummaryResponse
@@ -77,10 +76,10 @@ async def list_alerts(
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[AlertOut]:
-    filters: list[ColumnElement[bool]] = []
+    filters: list[ColumnElement[bool]] = [Alert.organization_id == tenant.organization_id]
     if status_filter:
         filters.append(Alert.status == status_filter)
     if severity:
@@ -138,10 +137,15 @@ async def list_alerts(
 @router.get("/{alert_id}", response_model=AlertOut)
 async def get_alert(
     alert_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> AlertOut:
-    res = await db.execute(select(Alert).where(Alert.id == alert_id))
+    res = await db.execute(
+        select(Alert).where(
+            Alert.id == alert_id,
+            Alert.organization_id == tenant.organization_id,
+        )
+    )
     alert = res.scalar_one_or_none()
     if alert is None:
         raise NotFoundError("Alert not found")
@@ -151,12 +155,26 @@ async def get_alert(
 @router.get("/{alert_id}/events", response_model=list[AlertEventOut])
 async def get_alert_events(
     alert_id: uuid.UUID,
-    _user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[AlertEventOut]:
+    alert_exists = (
+        await db.execute(
+            select(Alert.id).where(
+                Alert.id == alert_id,
+                Alert.organization_id == tenant.organization_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if alert_exists is None:
+        raise NotFoundError("Alert not found")
+
     res = await db.execute(
         select(AlertEvent)
-        .where(AlertEvent.alert_id == alert_id)
+        .where(
+            AlertEvent.alert_id == alert_id,
+            AlertEvent.organization_id == tenant.organization_id,
+        )
         .order_by(AlertEvent.received_at.desc())
         .limit(100)
     )

@@ -12,6 +12,7 @@ from app.core.event_bus import event_bus
 from app.core.exceptions import ConflictError, InvalidStateTransitionError, NotFoundError
 from app.models.alert import Alert
 from app.models.incident import Incident, IncidentAlert, IncidentTimeline
+from app.models.organization import LEGACY_ORG_ID, OrganizationMembership
 from app.models.service import Service
 from app.models.user import User
 from app.schemas.incident import (
@@ -80,11 +81,26 @@ def _populate_incident_metadata(
     return out
 
 
-async def serialize_incidents(db: AsyncSession, items: list[Incident]) -> list[IncidentOut]:
+async def serialize_incidents(
+    db: AsyncSession,
+    items: list[Incident],
+    *,
+    organization_id: uuid.UUID | None = None,
+) -> list[IncidentOut]:
     """Attach service name/slug and environment metadata cleanly without N+1 queries."""
     if not items:
         return []
-    services = list((await db.execute(select(Service))).scalars().all())
+    if organization_id is not None:
+        svc_stmt = select(Service).where(Service.organization_id == organization_id)
+    else:
+        org_ids = {getattr(inc, "organization_id", None) for inc in items}
+        clean_org_ids = [oid for oid in org_ids if oid is not None]
+        svc_stmt = (
+            select(Service).where(Service.organization_id.in_(clean_org_ids))
+            if clean_org_ids
+            else select(Service)
+        )
+    services = list((await db.execute(svc_stmt)).scalars().all())
     by_id = {s.id: s for s in services}
     by_slug = {s.slug: s for s in services}
     return [
@@ -93,13 +109,31 @@ async def serialize_incidents(db: AsyncSession, items: list[Incident]) -> list[I
     ]
 
 
-async def serialize_incident(db: AsyncSession, inc: Incident) -> IncidentOut:
-    return (await serialize_incidents(db, [inc]))[0]
+async def serialize_incident(
+    db: AsyncSession,
+    inc: Incident,
+    *,
+    organization_id: uuid.UUID | None = None,
+) -> IncidentOut:
+    return (
+        await serialize_incidents(
+            db,
+            [inc],
+            organization_id=organization_id or getattr(inc, "organization_id", None),
+        )
+    )[0]
 
 
-async def _fetch_incident_for_update(db: AsyncSession, incident_id: uuid.UUID) -> Incident:
+async def _fetch_incident_for_update(
+    db: AsyncSession,
+    incident_id: uuid.UUID,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> Incident:
     res = await db.execute(
-        select(Incident).where(Incident.id == incident_id).with_for_update()
+        select(Incident)
+        .where(Incident.id == incident_id, Incident.organization_id == organization_id)
+        .with_for_update()
     )
     incident = res.scalar_one_or_none()
     if incident is None:
@@ -110,6 +144,7 @@ async def _fetch_incident_for_update(db: AsyncSession, incident_id: uuid.UUID) -
 async def list_incidents(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     status_filter: list[str] | None = None,
     severity_filter: list[str] | None = None,
     service_id: uuid.UUID | None = None,
@@ -123,7 +158,7 @@ async def list_incidents(
     offset: int = 0,
 ) -> tuple[list[Incident], int]:
     """Query filtered incidents with configurable sort order and pagination."""
-    filters: list[ColumnElement[bool]] = []
+    filters: list[ColumnElement[bool]] = [Incident.organization_id == organization_id]
     if status_filter:
         filters.append(Incident.status.in_(status_filter))
     if severity_filter:
@@ -267,10 +302,15 @@ def build_root_cause_hypotheses(
     return hypotheses
 
 
-async def get_incident_detail(db: AsyncSession, incident_id: uuid.UUID) -> IncidentDetailOut:
+async def get_incident_detail(
+    db: AsyncSession,
+    incident_id: uuid.UUID,
+    *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
+) -> IncidentDetailOut:
     stmt = (
         select(Incident)
-        .where(Incident.id == incident_id)
+        .where(Incident.id == incident_id, Incident.organization_id == organization_id)
         .options(
             selectinload(Incident.alerts),
             selectinload(Incident.timeline_entries),
@@ -283,14 +323,21 @@ async def get_incident_detail(db: AsyncSession, incident_id: uuid.UUID) -> Incid
 
     links_res = await db.execute(
         select(IncidentAlert)
-        .where(IncidentAlert.incident_id == incident.id)
+        .where(
+            IncidentAlert.incident_id == incident.id,
+            IncidentAlert.organization_id == organization_id,
+        )
         .order_by(IncidentAlert.linked_at.asc())
     )
     links = list(links_res.scalars().all())
     hypotheses = build_root_cause_hypotheses(incident, links)
 
     detail = IncidentDetailOut.model_validate(incident)
-    services = list((await db.execute(select(Service))).scalars().all())
+    services = list(
+        (await db.execute(select(Service).where(Service.organization_id == organization_id)))
+        .scalars()
+        .all()
+    )
     by_id = {s.id: s for s in services}
     by_slug = {s.slug: s for s in services}
     _populate_incident_metadata(
@@ -308,12 +355,13 @@ async def get_incident_detail(db: AsyncSession, incident_id: uuid.UUID) -> Incid
 async def investigate_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     actor: User,
     note: str | None,
     actor_ip: str | None,
 ) -> Incident:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     if incident.status == "resolved":
         raise InvalidStateTransitionError("Reopen resolved incident before investigating")
 
@@ -324,9 +372,11 @@ async def investigate_incident(
     if incident.assigned_to is None:
         incident.assigned_to = actor.id
     incident.status = "investigating"
+    incident.next_escalation_at = None
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=incident.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -337,6 +387,7 @@ async def investigate_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.investigating",
@@ -347,6 +398,7 @@ async def investigate_incident(
         db,
         "incident.updated",
         {
+            "organization_id": str(organization_id),
             "id": str(incident.id),
             "incident_id": str(incident.id),
             "status": incident.status,
@@ -359,6 +411,7 @@ async def investigate_incident(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(incident.service_id),
                 "incident_id": str(incident.id),
                 "severity": incident.severity,
@@ -373,12 +426,13 @@ async def investigate_incident(
 async def acknowledge_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     actor: User,
     note: str | None,
     actor_ip: str | None,
 ) -> Incident:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     if incident.status == "resolved":
         raise InvalidStateTransitionError("Cannot acknowledge an already resolved incident")
 
@@ -387,11 +441,13 @@ async def acknowledge_incident(
         incident.status = "acknowledged"
         incident.acknowledged_at = now
         incident.acknowledged_by = actor.id
+        incident.next_escalation_at = None
         if incident.assigned_to is None:
             incident.assigned_to = actor.id
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=incident.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -402,6 +458,7 @@ async def acknowledge_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.acknowledged",
@@ -412,6 +469,7 @@ async def acknowledge_incident(
         db,
         "incident.acknowledged",
         {
+            "organization_id": str(organization_id),
             "id": str(incident.id),
             "incident_id": str(incident.id),
             "status": incident.status,
@@ -425,6 +483,7 @@ async def acknowledge_incident(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(incident.service_id),
                 "incident_id": str(incident.id),
                 "severity": incident.severity,
@@ -439,12 +498,13 @@ async def acknowledge_incident(
 async def resolve_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     actor: User,
     resolution_note: str | None,
     actor_ip: str | None,
 ) -> Incident:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     if incident.status == "resolved":
         return incident
 
@@ -454,17 +514,19 @@ async def resolve_incident(
     incident.resolved_at = now
     incident.resolved_by = actor.id
     incident.auto_resolve_at = None
+    incident.next_escalation_at = None
     incident.firing_alert_count = 0
 
     await db.execute(
         update(Alert)
-        .where(Alert.incident_id == incident.id)
+        .where(Alert.incident_id == incident.id, Alert.organization_id == organization_id)
         .where(Alert.status == "firing")
         .values(status="resolved", ends_at=now)
     )
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=incident.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -475,6 +537,7 @@ async def resolve_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.resolved",
@@ -485,6 +548,7 @@ async def resolve_incident(
         db,
         "incident.resolved",
         {
+            "organization_id": str(organization_id),
             "id": str(incident.id),
             "incident_id": str(incident.id),
             "status": incident.status,
@@ -498,6 +562,7 @@ async def resolve_incident(
             db,
             "alert.updated",
             {
+                "organization_id": str(organization_id),
                 "incident_id": str(incident.id),
                 "status": "resolved",
                 "severity": incident.severity,
@@ -509,6 +574,7 @@ async def resolve_incident(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(incident.service_id),
                 "incident_id": str(incident.id),
                 "severity": incident.severity,
@@ -524,16 +590,18 @@ async def resolve_incident(
 async def reopen_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     actor: User,
     actor_ip: str | None,
 ) -> Incident:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     if incident.status in ACTIVE_STATUSES:
         return incident
 
     conflict = await db.execute(
         select(Incident.id)
+        .where(Incident.organization_id == organization_id)
         .where(Incident.correlation_key == incident.correlation_key)
         .where(Incident.status.in_(list(ACTIVE_STATUSES)))
         .where(Incident.id != incident.id)
@@ -547,9 +615,11 @@ async def reopen_incident(
     incident.resolved_at = None
     incident.resolved_by = None
     incident.auto_resolve_at = None
+    incident.next_escalation_at = None
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=incident.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -559,6 +629,7 @@ async def reopen_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.reopened",
@@ -569,6 +640,7 @@ async def reopen_incident(
         db,
         "incident.updated",
         {
+            "organization_id": str(organization_id),
             "id": str(incident.id),
             "incident_id": str(incident.id),
             "status": incident.status,
@@ -581,6 +653,7 @@ async def reopen_incident(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(incident.service_id),
                 "incident_id": str(incident.id),
                 "severity": incident.severity,
@@ -595,15 +668,25 @@ async def reopen_incident(
 async def assign_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     assignee_id: uuid.UUID | None,
     actor: User,
     actor_ip: str | None,
 ) -> Incident:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     assignee_email: str | None = None
     if assignee_id is not None:
-        user_res = await db.execute(select(User).where(User.id == assignee_id))
+        user_res = await db.execute(
+            select(User)
+            .join(OrganizationMembership, OrganizationMembership.user_id == User.id)
+            .where(
+                User.id == assignee_id,
+                User.is_active.is_(True),
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.is_active.is_(True),
+            )
+        )
         target = user_res.scalar_one_or_none()
         if target is None:
             raise NotFoundError("Assignee user not found")
@@ -612,6 +695,7 @@ async def assign_incident(
     incident.assigned_to = assignee_id
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=incident.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -624,6 +708,7 @@ async def assign_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.assigned",
@@ -635,6 +720,7 @@ async def assign_incident(
         db,
         "incident.updated",
         {
+            "organization_id": str(organization_id),
             "id": str(incident.id),
             "incident_id": str(incident.id),
             "assigned_to": str(assignee_id) if assignee_id else None,
@@ -649,12 +735,14 @@ async def assign_incident(
 async def add_timeline_comment(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     actor: User,
     comment: str,
 ) -> IncidentTimeline:
-    incident = await _fetch_incident_for_update(db, incident_id)
+    incident = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     entry = IncidentTimeline(
+        organization_id=organization_id,
         incident_id=incident.id,
         actor_user_id=actor.id,
         actor_type="user",
@@ -668,6 +756,7 @@ async def add_timeline_comment(
         db,
         "timeline.added",
         {
+            "organization_id": str(organization_id),
             "incident_id": str(incident.id),
             "timeline_id": str(entry.id),
             "actor_email": actor.email,
@@ -682,6 +771,7 @@ async def add_timeline_comment(
 async def merge_incidents(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     target_incident_id: uuid.UUID,
     source_incident_ids: list[uuid.UUID],
     reason: str | None,
@@ -696,7 +786,9 @@ async def merge_incidents(
     all_ids = sorted([target_incident_id, *clean_sources])
     locked: dict[uuid.UUID, Incident] = {}
     for inc_id in all_ids:
-        locked[inc_id] = await _fetch_incident_for_update(db, inc_id)
+        locked[inc_id] = await _fetch_incident_for_update(
+            db, inc_id, organization_id=organization_id
+        )
 
     target = locked[target_incident_id]
     if target.status == "resolved":
@@ -706,7 +798,9 @@ async def merge_incidents(
     for sid in clean_sources:
         source = locked[sid]
         await db.execute(
-            update(Alert).where(Alert.incident_id == sid).values(incident_id=target.id)
+            update(Alert)
+            .where(Alert.incident_id == sid, Alert.organization_id == organization_id)
+            .values(incident_id=target.id)
         )
         target.alert_count += source.alert_count
         target.firing_alert_count += source.firing_alert_count
@@ -723,6 +817,7 @@ async def merge_incidents(
         source.alert_count = 0
         db.add(
             IncidentTimeline(
+                organization_id=organization_id,
                 incident_id=source.id,
                 actor_user_id=actor.id,
                 actor_type="user",
@@ -734,6 +829,7 @@ async def merge_incidents(
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=target.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -744,6 +840,7 @@ async def merge_incidents(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.merged",
@@ -755,6 +852,7 @@ async def merge_incidents(
         db,
         "incident.updated",
         {
+            "organization_id": str(organization_id),
             "id": str(target.id),
             "incident_id": str(target.id),
             "severity": target.severity,
@@ -766,6 +864,7 @@ async def merge_incidents(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(target.service_id),
                 "incident_id": str(target.id),
                 "severity": target.severity,
@@ -780,16 +879,17 @@ async def merge_incidents(
 async def split_incident(
     db: AsyncSession,
     *,
+    organization_id: uuid.UUID = LEGACY_ORG_ID,
     incident_id: uuid.UUID,
     alert_ids: list[uuid.UUID],
     new_title: str | None,
     actor: User,
     actor_ip: str | None,
 ) -> Incident:
-    source = await _fetch_incident_for_update(db, incident_id)
+    source = await _fetch_incident_for_update(db, incident_id, organization_id=organization_id)
     alerts_res = await db.execute(
         select(Alert)
-        .where(Alert.incident_id == source.id)
+        .where(Alert.incident_id == source.id, Alert.organization_id == organization_id)
         .where(Alert.id.in_(alert_ids))
         .with_for_update()
     )
@@ -801,6 +901,7 @@ async def split_incident(
     now = datetime.now(UTC)
 
     split_inc = Incident(
+        organization_id=organization_id,
         title=new_title.strip() if new_title else f"Split: {alerts_to_move[0].alert_name}",
         summary=f"Split from incident #{source.incident_number}",
         correlation_key=f"split:{uuid.uuid4()}",
@@ -826,6 +927,7 @@ async def split_incident(
 
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=source.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -835,6 +937,7 @@ async def split_incident(
     )
     db.add(
         IncidentTimeline(
+            organization_id=organization_id,
             incident_id=split_inc.id,
             actor_user_id=actor.id,
             actor_type="user",
@@ -844,6 +947,7 @@ async def split_incident(
     )
     await record_audit_log(
         db,
+        organization_id=organization_id,
         actor_user_id=actor.id,
         actor_ip=actor_ip,
         action="incident.split",
@@ -855,6 +959,7 @@ async def split_incident(
         db,
         "incident.created",
         {
+            "organization_id": str(organization_id),
             "id": str(split_inc.id),
             "incident_id": str(split_inc.id),
             "severity": split_inc.severity,
@@ -867,6 +972,7 @@ async def split_incident(
             db,
             "service.health.updated",
             {
+                "organization_id": str(organization_id),
                 "service_id": str(split_inc.service_id),
                 "incident_id": str(split_inc.id),
                 "severity": split_inc.severity,

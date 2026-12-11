@@ -24,7 +24,7 @@ import {
 
 import { createApiKey } from "../../api/auth";
 import { API_BASE_URL } from "../../api/client";
-import { useAuthStore } from "../../stores/authStore";
+import { isOrgAdminUser, useAuthStore } from "../../stores/authStore";
 import { useUIStore } from "../../stores/uiStore";
 import type { IngestSummaryResponse } from "../../types/api";
 import {
@@ -182,7 +182,13 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export function AlertSimulatorPage() {
   const queryClient = useQueryClient();
-  const isAdmin = useAuthStore((s) => s.user?.role === "admin");
+  const user = useAuthStore((s) => s.user);
+  const organization = useAuthStore((s) => s.organization);
+  const isAdmin = isOrgAdminUser(user, organization);
+  const orgSlug = organization?.slug ?? "";
+  const prometheusWebhookUrl = orgSlug
+    ? `${API_BASE_URL}/webhooks/prometheus/${orgSlug}`
+    : `${API_BASE_URL}/alerts/webhook`;
   const isOffline = useUIStore((s) => s.isOffline);
 
   const [tab, setTab] = useState<"scenarios" | "webhook">("scenarios");
@@ -354,7 +360,7 @@ export function AlertSimulatorPage() {
         let entry: RequestLogEntry;
 
         try {
-          const res = await fetch(`${API_BASE_URL}/alerts/webhook`, {
+          const res = await fetch(prometheusWebhookUrl, {
             method: "POST",
             headers,
             body: bodyJson,
@@ -409,6 +415,11 @@ export function AlertSimulatorPage() {
             if (res.status === 401 && !runError) {
               setRunError(
                 "Webhook returned HTTP 401 Unauthorized. Paste a valid Bearer API key or generate one above.",
+              );
+            } else if (res.status === 403 && !runError) {
+              setRunError(
+                errDetail ||
+                  "Webhook rejected (HTTP 403 Forbidden): ensure Prometheus integration is enabled and the credential belongs to this organization.",
               );
             } else if (res.status === 429 && !runError) {
               setRunError(
@@ -477,6 +488,8 @@ export function AlertSimulatorPage() {
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["analytics"] });
       void queryClient.invalidateQueries({ queryKey: ["integrations-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["prometheus-integration"] });
+      void queryClient.invalidateQueries({ queryKey: ["prometheus-deliveries"] });
     }
   };
 
@@ -516,6 +529,8 @@ export function AlertSimulatorPage() {
         void queryClient.invalidateQueries({ queryKey: ["analytics"] });
         void queryClient.invalidateQueries({ queryKey: ["integrations-status"] });
       }
+      void queryClient.invalidateQueries({ queryKey: ["prometheus-integration"] });
+      void queryClient.invalidateQueries({ queryKey: ["prometheus-deliveries"] });
     } finally {
       setRawPending(false);
     }
@@ -539,7 +554,11 @@ export function AlertSimulatorPage() {
           </div>
           <p className="text-xs text-slate-400">
             Generate single, duplicate, correlated, resolved, or high-volume Prometheus webhook
-            alerts directly through <code className="text-cyan-300">POST /api/v1/alerts/webhook</code>.
+            alerts directly through{" "}
+            <code className="text-cyan-300">
+              POST {orgSlug ? `/api/v1/webhooks/prometheus/${orgSlug}` : "/api/v1/alerts/webhook"}
+            </code>
+            .
           </p>
         </div>
 

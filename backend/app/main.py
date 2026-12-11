@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.core.event_bus import event_bus
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, request_id_ctx
+from app.core.redis_client import close_redis_client
 from app.core.ws_manager import ws_manager
 from app.db.session import dispose_engine
 from app.workers.supervisor import supervisor
@@ -34,13 +35,16 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging(settings.LOG_LEVEL, json_logs=settings.is_production)
     event_bus.subscribe(_on_event_bus_message)
     await event_bus.start()
+    await ws_manager.start_control_listener()
     await supervisor.start()
     logger.info("intellitriage_started", env=settings.APP_ENV)
     try:
         yield
     finally:
         await supervisor.stop()
+        await ws_manager.stop_control_listener()
         await event_bus.stop()
+        await close_redis_client()
         await dispose_engine()
         logger.info("intellitriage_stopped")
 
@@ -55,6 +59,7 @@ def create_app() -> FastAPI:
         title="IntelliTriage API",
         version="0.1.0",
         description="DevOps Incident Triage, Alert Deduplication & Correlation Platform",
+        debug=False,
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None if settings.is_production else "/redoc",
         openapi_url=None if settings.is_production else "/openapi.json",

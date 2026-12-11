@@ -43,6 +43,7 @@ interface UIState {
   setSelectedIncidentId: (id: string | null) => void;
   pushToast: (toast: Omit<LiveToast, "id">) => void;
   dismissToast: (id: string) => void;
+  resetTenantState: () => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -99,4 +100,15 @@ export const useUIStore = create<UIState>((set) => ({
     }),
   dismissToast: (id) =>
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  resetTenantState: () =>
+    set({
+      wsStatus: "disconnected",
+      wsReconnectAttempt: 0,
+      lastWsEventAt: null,
+      statusFilter: ["triggered", "acknowledged", "investigating"],
+      severityFilter: [],
+      searchQuery: "",
+      selectedIncidentId: null,
+      toasts: [],
+    }),
 }));

@@ -8,12 +8,14 @@ IntelliTriage integrates directly with **Prometheus Alertmanager** for alert ing
 
 ### Webhook Connection Instructions
 
-1. Sign in as an **Admin** and open **API Integrations -> API Keys** (or click **Generate Key** in the Prometheus tab).
+1. Sign in as an **Org Admin** and open **API Integrations -> Prometheus** to create/rotate organization-scoped webhook credentials (or use **API Keys** for legacy key compatibility).
 2. Create an API key scoped to `ingest:alerts` (enable HMAC signing if setting `WEBHOOK_REQUIRE_HMAC=true`).
-3. Configure Prometheus Alertmanager to send Webhook v4 payloads to:
+3. Configure Prometheus Alertmanager to send Webhook v4 payloads to either the legacy organization-routed endpoint or the explicit organization slug endpoint:
 
 ```text
-POST http://<INTELLITRIAGE_HOST>/api/v1/alerts/webhook
+POST http://<INTELLITRIAGE_HOST>/api/v1/webhooks/prometheus/<org_slug>
+# Legacy compatible path (organization inferred strictly from API key):
+# POST http://<INTELLITRIAGE_HOST>/api/v1/alerts/webhook
 Authorization: Bearer <INTELLITRIAGE_API_KEY>
 X-Alert-Source: prometheus
 Content-Type: application/json

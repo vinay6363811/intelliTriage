@@ -27,6 +27,7 @@ from app.core.ws_manager import _MAX_CONNECTIONS_PER_USER, WebSocketManager, ws_
 from app.db.session import get_db
 from app.main import app
 from app.models.notification import ApiKey
+from app.models.organization import LEGACY_ORG_ID, OrganizationMembership
 from app.models.user import User
 from app.schemas.auth import ApiKeyCreate
 from app.schemas.rules import CorrelationRuleCreate, CorrelationRuleUpdate
@@ -343,6 +344,28 @@ async def test_pg_phase9_rbac_password_rotation_and_like_escape_e2e(pg_db) -> No
     viewer = _make_user("viewer")
     pg_db.add_all([admin, responder, viewer])
     await pg_db.flush()
+    pg_db.add_all(
+        [
+            OrganizationMembership(
+                organization_id=LEGACY_ORG_ID,
+                user_id=admin.id,
+                role="org_admin",
+                is_active=True,
+            ),
+            OrganizationMembership(
+                organization_id=LEGACY_ORG_ID,
+                user_id=responder.id,
+                role="engineer",
+                is_active=True,
+            ),
+            OrganizationMembership(
+                organization_id=LEGACY_ORG_ID,
+                user_id=viewer.id,
+                role="viewer",
+                is_active=True,
+            ),
+        ]
+    )
 
     plaintext_key, prefix, key_hash = generate_api_key()
     pg_db.add(

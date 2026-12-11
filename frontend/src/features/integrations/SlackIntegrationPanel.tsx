@@ -18,7 +18,11 @@ import {
   testSlackIntegration,
   updateSlackConfig,
 } from "../../api/operations";
-import { useAuthStore } from "../../stores/authStore";
+import {
+  canOperateIntegrations,
+  isOrgAdminUser,
+  useAuthStore,
+} from "../../stores/authStore";
 import type {
   IncidentSeverity,
   SlackEventPreferences,
@@ -41,8 +45,9 @@ const DEFAULT_EVENT_PREFS: SlackEventPreferences = {
 export function SlackIntegrationPanel({ slackData, isLoading }: Props) {
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const isAdmin = user?.role === "admin";
-  const canOperate = isAdmin || user?.role === "responder";
+  const organization = useAuthStore((s) => s.organization);
+  const isAdmin = isOrgAdminUser(user, organization);
+  const canOperate = canOperateIntegrations(user, organization);
 
   // Admin webhook configuration state
   const [webhookUrl, setWebhookUrl] = useState("");

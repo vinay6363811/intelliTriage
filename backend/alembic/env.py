@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.db.base import Base
+from app.db.url import normalize_asyncpg_target
 from app.models import *  # noqa: F401, F403
 
 config = context.config
@@ -17,7 +18,13 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+_normalized_db_url, _connect_args = normalize_asyncpg_target(
+    settings.DATABASE_URL,
+    for_sqlalchemy=True,
+    connect_timeout=settings.DB_CONNECT_TIMEOUT_SECONDS,
+    command_timeout=settings.DB_COMMAND_TIMEOUT_SECONDS,
+)
+config.set_main_option("sqlalchemy.url", _normalized_db_url)
 target_metadata = Base.metadata
 
 
@@ -46,6 +53,7 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=_connect_args,
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

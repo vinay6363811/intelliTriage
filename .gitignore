@@ -27,6 +27,10 @@ frontend/.env
 *.pem
 *.key
 
+# Backups & Local Artifacts
+backups/
+*.dump
+
 # IDE & OS
 .vscode/
 .idea/

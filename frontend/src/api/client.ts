@@ -1,7 +1,7 @@
 import { useAuthStore } from "../stores/authStore";
 import type { TokenResponse } from "../types/api";
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api/v1").replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -33,7 +33,13 @@ export async function refreshAccessToken(): Promise<string | null> {
         return null;
       }
       const data = (await res.json()) as TokenResponse;
-      useAuthStore.getState().setSession(data.access_token, data.user);
+      useAuthStore
+        .getState()
+        .setSession(
+          data.access_token,
+          data.user,
+          data.organization ?? data.user.organization ?? null,
+        );
       return data.access_token;
     } catch {
       return null;

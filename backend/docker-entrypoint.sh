@@ -18,4 +18,7 @@ exec uvicorn app.main:app \
   --host 0.0.0.0 \
   --port "${PORT:-8000}" \
   --workers "${UVICORN_WORKERS:-1}" \
-  --proxy-headers
+  --proxy-headers \
+  --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}" \
+  --timeout-keep-alive "${UVICORN_KEEP_ALIVE:-65}" \
+  --timeout-graceful-shutdown "${UVICORN_GRACEFUL_SHUTDOWN:-30}"

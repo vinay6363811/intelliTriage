@@ -75,6 +75,11 @@ class DatabaseUnavailableError(AppError):
     code = "database_unavailable"
 
 
+class ServiceUnavailableError(AppError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "service_unavailable"
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global handlers for AppError and validation failures."""
 

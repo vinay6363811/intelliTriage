@@ -316,7 +316,7 @@ async def test_simulator_batch_via_real_webhook_auth_and_prometheus_adapter(monk
 
     captured_batches = []
 
-    async def _fake_ingest(_db, batch, *, idempotency_key=None):
+    async def _fake_ingest(_db, batch, *, organization_id=None, idempotency_key=None):
         captured_batches.append((batch, idempotency_key))
         inc_id = uuid.uuid4()
         outcomes = [

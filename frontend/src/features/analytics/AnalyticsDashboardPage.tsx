@@ -126,6 +126,116 @@ export function AnalyticsDashboardPage() {
               </div>
             )}
           </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {/* Recurring Issues */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white">Recurring Issue Clusters</h2>
+                <span className="text-[11px] text-slate-400">
+                  Grouped by correlation signature
+                </span>
+              </div>
+              {(data.recurring_issues?.length ?? 0) === 0 ? (
+                <div className="text-xs text-slate-500">
+                  No recurring incident clusters in the selected window.
+                </div>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {data.recurring_issues!.map((item) => (
+                    <div
+                      key={item.correlation_key}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-white">{item.title}</div>
+                        <div className="truncate font-mono text-[11px] text-slate-400">
+                          {item.service_slug ?? "unmapped"} • {item.correlation_key}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                        <span className="rounded bg-slate-800 px-2 py-0.5 text-cyan-300">
+                          {item.incident_count} incident(s)
+                        </span>
+                        <span className="rounded bg-amber-500/15 px-2 py-0.5 text-amber-300">
+                          {item.total_alert_hits} hits ({item.highest_severity})
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Deterministic Root-Cause Analysis Summary */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white">
+                  Root-Cause Analysis Summary
+                </h2>
+                <span className="text-[11px] text-slate-400">Rule-based correlation classes</span>
+              </div>
+              {(data.root_cause_summaries?.length ?? 0) === 0 ? (
+                <div className="text-xs text-slate-500">
+                  No incidents available for root-cause classification in this window.
+                </div>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {data.root_cause_summaries!.map((rca) => (
+                    <div
+                      key={rca.category}
+                      className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-cyan-200">{rca.label}</span>
+                        <span className="font-mono text-[11px] text-slate-300">
+                          {rca.incident_count} ({rca.percentage}%)
+                        </span>
+                      </div>
+                      {rca.sample_title ? (
+                        <div className="mt-1 truncate text-[11px] text-slate-400">
+                          Example: {rca.sample_title}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Severity Trends Table */}
+          {(data.severity_trends?.length ?? 0) > 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <h2 className="mb-3 text-sm font-semibold text-white">
+                Severity Trends Over Time (P1–P4)
+              </h2>
+              <div className="overflow-x-auto rounded-lg border border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950 text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2">Bucket</th>
+                      <th className="px-3 py-2">P1</th>
+                      <th className="px-3 py-2">P2</th>
+                      <th className="px-3 py-2">P3</th>
+                      <th className="px-3 py-2">P4</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 bg-slate-900/40 font-mono text-slate-200">
+                    {data.severity_trends!.map((row) => (
+                      <tr key={row.bucket}>
+                        <td className="px-3 py-2 text-slate-400">{row.bucket}</td>
+                        <td className="px-3 py-2 text-rose-300">{row.p1}</td>
+                        <td className="px-3 py-2 text-orange-300">{row.p2}</td>
+                        <td className="px-3 py-2 text-amber-300">{row.p3}</td>
+                        <td className="px-3 py-2 text-sky-300">{row.p4}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
         </>
       )}
     </div>

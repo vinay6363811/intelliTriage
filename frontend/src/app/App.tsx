@@ -6,11 +6,16 @@ import { refreshAccessToken } from "../api/client";
 import { AppShell } from "../components/layout/AppShell";
 import { AlertExplorerPage } from "../features/alerts/AlertExplorerPage";
 import { AnalyticsDashboardPage } from "../features/analytics/AnalyticsDashboardPage";
+import { AcceptInvitePage } from "../features/auth/AcceptInvitePage";
 import { LoginPage } from "../features/auth/LoginPage";
+import { PasswordResetPage } from "../features/auth/PasswordResetPage";
+import { RegisterCompanyPage } from "../features/auth/RegisterCompanyPage";
+import { VerifyEmailPage } from "../features/auth/VerifyEmailPage";
 import { OverviewDashboardPage } from "../features/dashboard/OverviewDashboardPage";
 import { FoundationStatusPage } from "../features/foundation/FoundationStatusPage";
 import { IncidentQueuePage } from "../features/incidents/IncidentQueuePage";
 import { IntegrationsPage } from "../features/integrations/IntegrationsPage";
+import { CompanyOnboardingPage } from "../features/onboarding/CompanyOnboardingPage";
 import { ServicesPage } from "../features/services/ServicesPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { AlertSimulatorPage } from "../features/simulator/AlertSimulatorPage";
@@ -57,6 +62,19 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterCompanyPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="/accept-invite" element={<AcceptInvitePage />} />
+          <Route path="/forgot-password" element={<PasswordResetPage defaultMode="request" />} />
+          <Route path="/reset-password" element={<PasswordResetPage defaultMode="confirm" />} />
+          <Route
+            path="/onboarding"
+            element={
+              <ProtectedRoute>
+                <CompanyOnboardingPage />
+              </ProtectedRoute>
+            }
+          />
           {/* Foundation health & DB connectivity verification page (Phase 2) */}
           <Route path="/foundation" element={<FoundationStatusPage />} />
           <Route

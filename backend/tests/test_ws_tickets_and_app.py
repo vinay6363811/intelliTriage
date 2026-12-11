@@ -80,12 +80,14 @@ async def test_cors_allows_configured_local_origin() -> None:
 
 @pytest.mark.asyncio
 async def test_ws_ticket_single_use_and_burn() -> None:
+    from app.models.organization import LEGACY_ORG_ID
+
     manager = WebSocketManager()
     uid = uuid.uuid4()
     ticket, ttl = await manager.issue_ticket(uid, "responder")
     assert ttl > 0
     consumed = await manager.consume_ticket(ticket)
-    assert consumed == (uid, "responder")
+    assert consumed == (uid, "responder", LEGACY_ORG_ID)
     # Replay must fail
     assert await manager.consume_ticket(ticket) is None
 

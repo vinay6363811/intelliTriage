@@ -52,6 +52,7 @@ class PushSubscriptionOut(BaseModel):
 
 class PushTestRequest(BaseModel):
     severity: Literal["P1", "P2", "P3", "P4"] = "P1"
+    incident_id: uuid.UUID | None = None
 
 
 class VapidPublicKeyOut(BaseModel):
@@ -105,6 +106,34 @@ class RecentActivityOut(BaseModel):
     created_at: datetime
 
 
+class RecurringIssueOut(BaseModel):
+    correlation_key: str
+    title: str
+    service_slug: str | None = None
+    incident_count: int
+    open_count: int = 0
+    total_alert_hits: int
+    highest_severity: str
+    last_seen_at: datetime
+
+
+class SeverityTrendPoint(BaseModel):
+    bucket: str
+    p1: int
+    p2: int
+    p3: int
+    p4: int
+
+
+class RootCauseSummaryOut(BaseModel):
+    category: str
+    label: str
+    incident_count: int
+    percentage: float
+    sample_title: str | None = None
+    methodology: str = "rule_based_heuristic"
+
+
 class AnalyticsSummaryOut(BaseModel):
     window_hours: int
     total_incidents: int
@@ -130,6 +159,21 @@ class AnalyticsSummaryOut(BaseModel):
     alert_trends: list[AlertTrendPoint] = Field(default_factory=list)
     incident_trends: list[IncidentTrendPoint] = Field(default_factory=list)
     recent_activity: list[RecentActivityOut] = Field(default_factory=list)
+    recurring_issues: list[RecurringIssueOut] = Field(default_factory=list)
+    severity_trends: list[SeverityTrendPoint] = Field(default_factory=list)
+    root_cause_summaries: list[RootCauseSummaryOut] = Field(default_factory=list)
+
+
+class PushDeliveryLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    incident_id: uuid.UUID | None = None
+    status: str
+    dedup_tag: str | None = None
+    attempt_count: int
+    error_message: str | None = None
+    sent_at: datetime
 
 
 class AuditLogOut(BaseModel):
@@ -143,3 +187,10 @@ class AuditLogOut(BaseModel):
     resource_id: str | None = None
     changes: dict[str, Any]
     created_at: datetime
+
+    @field_validator("actor_ip", mode="before")
+    @classmethod
+    def _coerce_actor_ip(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return str(value)

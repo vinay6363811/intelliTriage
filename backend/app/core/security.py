@@ -30,6 +30,43 @@ _COMMON_WEAK_PASSWORDS = {
     "intellitriage",
 }
 
+_ORG_ROLE_ALIASES = {
+    "admin": "org_admin",
+    "org_admin": "org_admin",
+    "responder": "engineer",
+    "engineer": "engineer",
+    "viewer": "viewer",
+}
+
+_LEGACY_USER_ROLE_MAP = {
+    "org_admin": "admin",
+    "admin": "admin",
+    "engineer": "responder",
+    "responder": "responder",
+    "viewer": "viewer",
+}
+
+
+def normalize_org_role(role: str | None, *, strict: bool = False) -> str:
+    """Normalize legacy ('admin', 'responder') and org roles ('org_admin', 'engineer', 'viewer')."""
+    if not role:
+        if strict:
+            raise ValueError("Role is required")
+        return "viewer"
+    cleaned = role.strip().lower()
+    mapped = _ORG_ROLE_ALIASES.get(cleaned)
+    if mapped is not None:
+        return mapped
+    if strict:
+        raise ValueError(f"Unsupported organization role: {role}")
+    return cleaned
+
+
+def to_legacy_user_role(role: str | None) -> str:
+    """Map canonical org role ('org_admin', 'engineer', 'viewer') to User.role values."""
+    cleaned = (role or "viewer").strip().lower()
+    return _LEGACY_USER_ROLE_MAP.get(cleaned, "viewer")
+
 
 def validate_password_strength(password: str) -> str:
     """Enforce enterprise password complexity requirements before Argon2id hashing."""
@@ -114,8 +151,10 @@ def create_access_token(
     role: str,
     email: str,
     expires_delta: timedelta | None = None,
+    org_id: str | None = None,
+    org_role: str | None = None,
 ) -> str:
-    """Create a short-lived signed JWT access token."""
+    """Create a short-lived signed JWT access token bound to a user and organization."""
     settings = get_settings()
     now = datetime.now(UTC)
     expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
@@ -128,6 +167,10 @@ def create_access_token(
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
+    if org_id is not None:
+        payload["org_id"] = org_id
+    if org_role is not None:
+        payload["org_role"] = normalize_org_role(org_role, strict=False)
     return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
